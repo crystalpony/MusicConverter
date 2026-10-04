@@ -4,9 +4,21 @@ import Foundation
 class ToolManager {
     static let shared = ToolManager()
 
+    var architectureDirectory: String {
+#if arch(arm64)
+        return "arm64"
+#else
+        return "x86_64"
+#endif
+    }
+
     /// 获取指定工具的可执行文件路径
     /// 优先使用 .app bundle 内嵌的二进制，回退到系统 PATH
     func toolPath(_ name: String) -> String {
+        if let path = Bundle.main.path(forResource: name, ofType: nil,
+                                       inDirectory: "Tools/\(architectureDirectory)") {
+            return path
+        }
         // 优先使用 bundle 内嵌的二进制
         if let path = Bundle.main.path(forResource: name, ofType: nil) {
             return path

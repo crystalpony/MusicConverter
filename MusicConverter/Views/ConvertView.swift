@@ -4,12 +4,12 @@ import UniformTypeIdentifiers
 /// 统一转换 Tab：本地音频格式转换 + 网易云 NCM 解密（复古包豪斯，随窗口自适应）
 struct ConvertView: View {
     @EnvironmentObject var settings: AppSettings
-    @StateObject private var ffmpeg = FFmpegService()
-    @StateObject private var ncmdump = NcmdumpService()
+    @ObservedObject private var manager = LocalProcessingManager.shared
 
-    @State private var tasks: [ConvertTask] = []
-    @State private var logOutput: String = ""
-    @State private var batchProgress: String = ""
+    private var tasks: [ConvertTask] { manager.tasks }
+    private var logOutput: String { manager.logOutput }
+    @State private var operation: ConvertTask.TaskKind = .convert
+    @State private var outputFormat: AudioOutputFormat = .mp3
     @State private var showUpgradeAlert: Bool = false
     @State private var isTargeted: Bool = false
 
@@ -22,19 +22,15 @@ struct ConvertView: View {
                     .font(BauhausFont.title(24))
                     .foregroundStyle(Bauhaus.ink)
                 Spacer()
-                Text("音频转 MP3 · 网易云 NCM 解密")
+                Text("音频转换 · NCM 解密 · 本地伴奏")
                     .font(BauhausFont.body(12))
                     .foregroundStyle(Bauhaus.inkSecondary)
             }
+
+            operationOptions
 
             // 拖拽区
             dropZone
-
-            if !batchProgress.isEmpty {
-                Text(batchProgress)
-                    .font(BauhausFont.body(12))
-                    .foregroundStyle(Bauhaus.inkSecondary)
-            }
 
             // 主内容区（随窗口自适应）
             if tasks.isEmpty && logOutput.isEmpty {
@@ -57,7 +53,7 @@ struct ConvertView: View {
             }
             Button("稍后再说", role: .cancel) {}
         } message: {
-            Text("免费版每次最多处理 \(settings.effectiveConvertLimit) 个文件，升级 Pro 后可无限制批量转换。")
+            Text("免费版最多同时处理 \(settings.effectiveConvertLimit) 个文件，升级 Pro 后可无限制批量转换。")
         }
     }
 
@@ -77,7 +73,7 @@ struct ConvertView: View {
                         .font(.system(size: 20, weight: .bold))
                         .foregroundStyle(Bauhaus.ink)
                 }
-                Text("拖拽音频 / .ncm 文件或文件夹到此处")
+                Text(operation == .instrumental ? "拖入本地音频生成伴奏（保留原曲）" : "拖拽音频 / .ncm 文件或文件夹到此处")
                     .font(BauhausFont.heading(14))
                     .foregroundStyle(Bauhaus.ink)
                 Text("点击可打开文件选择")
@@ -114,8 +110,8 @@ struct ConvertView: View {
                 .font(BauhausFont.heading(16))
                 .foregroundStyle(Bauhaus.ink)
             VStack(spacing: 4) {
-                Text("音频（mp3/wav/flac/aac/m4a/ogg…）→ 转为 MP3")
-                Text("网易云 .ncm → 解密还原（支持整个文件夹批量）")
+                Text(operation == .instrumental ? "Apple 芯片 · macOS 14+ · 首次需联网准备组件" : "导出 MP3 / M4A / WAV / FLAC；NCM 自动解密还原")
+                Text("任务串行处理，切换页面后仍可查看；同名文件自动另存")
             }
             .font(BauhausFont.body(12))
             .foregroundStyle(Bauhaus.inkSecondary)
@@ -168,9 +164,17 @@ struct ConvertView: View {
 
             Spacer()
 
-            if task.status == .converting || task.status == .decrypting {
-                ProgressView()
-                    .controlSize(.small)
+            if task.isActive && task.status != .pending {
+                VStack(alignment: .trailing, spacing: 3) {
+                    if task.status == .converting && task.progress > 0 {
+                        ProgressView(value: task.progress).frame(width: 90)
+                        Text("\(Int(task.progress * 100))%")
+                            .font(BauhausFont.body(11).monospacedDigit())
+                    } else {
+                        ProgressView().controlSize(.small)
+                    }
+                    Text(task.phaseDescription).font(BauhausFont.body(11))
+                }
             } else {
                 Text(task.status.rawValue)
                     .font(BauhausFont.body(12))
@@ -180,7 +184,21 @@ struct ConvertView: View {
                     .background(statusColor(task.status).opacity(0.14))
                     .bauhausBorder(statusColor(task.status), width: 1.5, cornerRadius: 2)
             }
+            if task.isActive {
+                Button("取消") { manager.cancel(task.id) }
+                    .buttonStyle(.borderless)
+            } else if task.status == .failed || task.status == .cancelled {
+                Button("重试") { manager.retry(task.id, settings: settings) }
+                    .buttonStyle(.borderless)
+            }
+            if !task.outputPath.isEmpty {
+                Button { NSWorkspace.shared.selectFile(task.outputPath, inFileViewerRootedAtPath: "") } label: {
+                    Image(systemName: "folder")
+                }
+                .buttonStyle(.borderless).help("在 Finder 中显示")
+            }
         }
+        .help(task.errorMessage ?? task.phaseDescription)
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
     }
@@ -257,133 +275,56 @@ struct ConvertView: View {
 
     // MARK: - 路由：按类型分发到转换 / 解密
 
-    /// ffmpeg 支持的主流音频格式（小写）
-    private static let supportedAudioExtensions: Set<String> = [
-        "mp3", "wav", "flac", "aac", "m4a", "ogg", "opus",
-        "wma", "aiff", "aif", "ape", "wv", "ac3", "amr",
-        "caf", "webm", "mp4", "mka", "mkv",
-    ]
-
     private func routeInputs(_ urls: [URL]) {
+        var paths: [String] = []
         for url in urls {
-            let path = url.path
-            var isDir: ObjCBool = false
-            FileManager.default.fileExists(atPath: path, isDirectory: &isDir)
-
-            if isDir.boolValue {
-                // 目录：批量解密其中的 .ncm
-                batchDecryptDirectory(path)
-                continue
-            }
-
-            let ext = url.pathExtension.lowercased()
-            guard !ext.isEmpty else {
-                logOutput += "[跳过] 无扩展名: \(url.lastPathComponent)\n"
-                continue
-            }
-
-            // 免费版批量限制
-            if !settings.isPro && tasks.count >= settings.effectiveConvertLimit {
-                showUpgradeAlert = true
-                logOutput += "[限制] 免费版最多同时处理 \(settings.effectiveConvertLimit) 个文件，升级 Pro 解锁无限制\n"
-                return
-            }
-
-            if ext == "ncm" {
-                decryptSingle(path)
-            } else if Self.supportedAudioExtensions.contains(ext) {
-                convertAudio(url)
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { continue }
+            if isDirectory.boolValue {
+                let files = (try? FileManager.default.contentsOfDirectory(
+                    at: url, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]
+                )) ?? []
+                paths += files.filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
+                    .sorted { $0.path < $1.path }.map(\.path)
             } else {
-                logOutput += "[跳过] 不支持的格式 .\(ext): \(url.lastPathComponent)\n"
+                paths.append(url.path)
             }
         }
+        let supported = paths.filter { LocalProcessingManager.supportedExtensions.contains(FileUtil.ext(of: $0).lowercased()) }
+        let capacity = max(0, settings.effectiveConvertLimit - manager.activeCount)
+        if !settings.isPro && supported.count > capacity { showUpgradeAlert = true }
+        manager.enqueue(paths: paths, kind: operation, format: outputFormat, settings: settings)
     }
 
-    // MARK: - 转换（ffmpeg）
-
-    private func convertAudio(_ url: URL) {
-        let path = url.path
-        var task = ConvertTask(inputPath: path, title: FileUtil.stem(of: path), kind: .convert)
-        task.status = .converting
-        tasks.append(task)
-        let taskIndex = tasks.count - 1
-
-        Task {
-            do {
-                let outputPath = try await ffmpeg.convert(
-                    inputPath: path,
-                    outputDir: settings.resolvedOutputDirectory,
-                    bitrate: settings.defaultBitrate,
-                    onOutput: { line in logOutput += line + "\n" }
-                )
-                tasks[taskIndex].status = .completed
-                tasks[taskIndex].outputPath = outputPath
-                tasks[taskIndex].format = "mp3"
-                MusicLibraryStore.shared.addRecord(filePath: outputPath, sourceFileName: url.lastPathComponent)
-            } catch {
-                tasks[taskIndex].status = .failed
-                tasks[taskIndex].errorMessage = error.localizedDescription
-                logOutput += "[错误] \(error.localizedDescription)\n"
+    private var operationOptions: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("处理方式", selection: $operation) {
+                Text("格式转换 / NCM 解密").tag(ConvertTask.TaskKind.convert)
+                Text("生成伴奏").tag(ConvertTask.TaskKind.instrumental)
             }
-        }
-    }
-
-    // MARK: - 解密（ncmdump）
-
-    private func decryptSingle(_ path: String) {
-        var task = ConvertTask(inputPath: path, title: FileUtil.stem(of: path), kind: .decrypt)
-        task.status = .decrypting
-        tasks.append(task)
-        let taskIndex = tasks.count - 1
-
-        Task {
-            do {
-                let result = try await ncmdump.decrypt(
-                    inputPath: path,
-                    outputDir: settings.resolvedOutputDirectory,
-                    onOutput: { line in logOutput += line + "\n" }
-                )
-                tasks[taskIndex].status = .completed
-                tasks[taskIndex].outputPath = result.path
-                tasks[taskIndex].format = result.format
-                MusicLibraryStore.shared.addRecord(filePath: result.path, sourceFileName: (path as NSString).lastPathComponent)
-            } catch {
-                tasks[taskIndex].status = .failed
-                tasks[taskIndex].errorMessage = error.localizedDescription
-                logOutput += "[错误] \(error.localizedDescription)\n"
-            }
-        }
-    }
-
-    private func batchDecryptDirectory(_ dirPath: String) {
-        batchProgress = "扫描中..."
-
-        Task {
-            do {
-                let results = try await ncmdump.batchDecrypt(
-                    inputDir: dirPath,
-                    outputDir: settings.resolvedOutputDirectory,
-                    onProgress: { current, total in
-                        batchProgress = "解密中 \(current)/\(total)"
-                    },
-                    onOutput: { line in logOutput += line + "\n" }
-                )
-                for result in results {
-                    var task = ConvertTask(
-                        inputPath: result.path,
-                        title: FileUtil.stem(of: result.path),
-                        kind: .decrypt
-                    )
-                    task.status = .completed
-                    task.outputPath = result.path
-                    task.format = result.format
-                    tasks.append(task)
-                    MusicLibraryStore.shared.addRecord(filePath: result.path, sourceFileName: (result.path as NSString).lastPathComponent)
+            .pickerStyle(.segmented)
+            if operation == .convert {
+                HStack {
+                    Picker("输出格式", selection: $outputFormat) {
+                        ForEach(AudioOutputFormat.allCases) { format in
+                            Text(format.rawValue).tag(format)
+                        }
+                    }
+                    .frame(width: 175)
+                    if outputFormat.supportsBitrate {
+                        Picker("码率", selection: $settings.defaultBitrate) {
+                            ForEach(AppSettings.bitrateOptions, id: \.self) { Text($0).tag($0) }
+                        }
+                        .frame(width: 150)
+                    } else {
+                        Text("转为无损格式不会提升原始音质")
+                            .font(BauhausFont.body(11)).foregroundStyle(Bauhaus.inkSecondary)
+                    }
+                    Spacer()
                 }
-                batchProgress = "全部完成，共 \(results.count) 个文件"
-            } catch {
-                logOutput += "[错误] \(error.localizedDescription)\n"
-                batchProgress = "失败: \(error.localizedDescription)"
+            } else {
+                Text("保留原曲，另存 MP3 伴奏；NCM 文件请先解密")
+                    .font(BauhausFont.body(11)).foregroundStyle(Bauhaus.inkSecondary)
             }
         }
     }
@@ -393,9 +334,10 @@ struct ConvertView: View {
     private func statusColor(_ status: ConvertTask.TaskStatus) -> Color {
         switch status {
         case .pending: return Bauhaus.inkSecondary
-        case .converting, .decrypting: return Bauhaus.blue
+        case .preparing, .converting, .decrypting, .separating: return Bauhaus.blue
         case .completed: return Bauhaus.blue
         case .failed: return Bauhaus.red
+        case .cancelled: return Bauhaus.inkSecondary
         }
     }
 }

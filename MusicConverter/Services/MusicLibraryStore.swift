@@ -88,8 +88,7 @@ class MusicLibraryStore: ObservableObject {
 
     private let fileManager = FileManager.default
     private var appSupportDir: URL {
-        let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        let dir = appSupport.appendingPathComponent("MusicConverter", isDirectory: true)
+        let dir = FileUtil.applicationSupportDirectory
         if !fileManager.fileExists(atPath: dir.path) {
             try? fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
         }
@@ -115,8 +114,8 @@ class MusicLibraryStore: ObservableObject {
 
     private let ignoredKey = "ignoredLibraryPaths"
     private var ignoredPaths: Set<String> {
-        get { Set(UserDefaults.standard.stringArray(forKey: ignoredKey) ?? []) }
-        set { UserDefaults.standard.set(Array(newValue), forKey: ignoredKey) }
+        get { Set((UserDefaults.standard.stringArray(forKey: ignoredKey) ?? []).map(FileUtil.canonicalPath)) }
+        set { UserDefaults.standard.set(Array(Set(newValue.map(FileUtil.canonicalPath))), forKey: ignoredKey) }
     }
 
     // MARK: - 持久化
@@ -140,8 +139,9 @@ class MusicLibraryStore: ObservableObject {
     /// 添加一条已转换的记录（去重，按 filePath）
     func addRecord(filePath: String, sourceFileName: String) {
         // 用户主动下载/转换 → 取消之前的忽略标记
-        if ignoredPaths.contains(filePath) { ignoredPaths.remove(filePath) }
-        guard !records.contains(where: { $0.filePath == filePath }) else { return }
+        let canonical = FileUtil.canonicalPath(filePath)
+        if ignoredPaths.contains(canonical) { ignoredPaths.remove(canonical) }
+        guard !records.contains(where: { FileUtil.canonicalPath($0.filePath) == canonical }) else { return }
         let url = URL(fileURLWithPath: filePath)
         let record = MusicRecord(
             id: UUID(),
@@ -170,7 +170,7 @@ class MusicLibraryStore: ObservableObject {
             try? fileManager.removeItem(atPath: cover)
         }
         var ignored = ignoredPaths
-        ignored.insert(record.filePath)
+        ignored.insert(FileUtil.canonicalPath(record.filePath))
         ignoredPaths = ignored
         records.removeAll { $0.id == record.id }
         saveRecords()
@@ -229,21 +229,19 @@ class MusicLibraryStore: ObservableObject {
 
     /// 从目录导入未记录的音视频文件（只增不删，安全）——用于补回外部下载/历史文件
     func importNewFiles(from directory: String) async {
-        let dirURL = URL(fileURLWithPath: (directory as NSString).expandingTildeInPath)
-        guard let enumerator = fileManager.enumerator(
-            at: dirURL,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
-        ) else { return }
+        let expanded = (directory as NSString).expandingTildeInPath
+        guard let files = await Task.detached(priority: .utility, operation: {
+            Self.collectMediaFiles(in: expanded)
+        }).value else { return }
 
-        let existingPaths = Set(records.map { $0.filePath })
+        let existingPaths = Set(records.map { FileUtil.canonicalPath($0.filePath) })
         let ignored = ignoredPaths
         var addedIDs: [UUID] = []
 
-        for case let fileURL as URL in enumerator {
+        for file in files {
+            let path = file.path
+            let fileURL = URL(fileURLWithPath: path)
             let ext = fileURL.pathExtension.lowercased()
-            guard ext == "mp3" || MusicRecord.videoExtensions.contains(ext) else { continue }
-            let path = fileURL.path
             guard !existingPaths.contains(path), !ignored.contains(path) else { continue }
 
             let record = MusicRecord(
@@ -251,7 +249,7 @@ class MusicLibraryStore: ObservableObject {
                 fileName: fileURL.lastPathComponent,
                 filePath: path,
                 sourceFileName: fileURL.deletingPathExtension().lastPathComponent,
-                convertedAt: (try? fileManager.attributesOfItem(atPath: path)[.modificationDate] as? Date) ?? Date(),
+                convertedAt: file.modifiedAt,
                 mediaType: MusicRecord.mediaType(forExtension: ext)
             )
             records.insert(record, at: 0)
@@ -267,22 +265,21 @@ class MusicLibraryStore: ObservableObject {
         saveRecords()
     }
 
-    /// 扫描输出目录，补充未记录的 MP3 文件，移除已不存在的记录
+    /// 扫描输出目录，补充未记录的音视频文件，移除已不存在的记录
     func scanDirectory(_ directory: String) async {
-        let dirURL = URL(fileURLWithPath: (directory as NSString).expandingTildeInPath)
-        guard let enumerator = fileManager.enumerator(
-            at: dirURL,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
-        ) else { return }
+        let previousIDs = Set(records.map(\.id))
+        let expanded = (directory as NSString).expandingTildeInPath
+        guard let files = await Task.detached(priority: .utility, operation: {
+            Self.collectMediaFiles(in: expanded)
+        }).value else { return }
 
-        let existingPaths = Set(records.map { $0.filePath })
+        let existingPaths = Set(records.map { FileUtil.canonicalPath($0.filePath) })
         var foundPaths: Set<String> = []
 
-        for case let fileURL as URL in enumerator {
+        for file in files {
+            let path = file.path
+            let fileURL = URL(fileURLWithPath: path)
             let ext = fileURL.pathExtension.lowercased()
-            guard ext == "mp3" || MusicRecord.videoExtensions.contains(ext) else { continue }
-            let path = fileURL.path
             foundPaths.insert(path)
 
             if !existingPaths.contains(path) {
@@ -291,7 +288,7 @@ class MusicLibraryStore: ObservableObject {
                     fileName: fileURL.lastPathComponent,
                     filePath: path,
                     sourceFileName: fileURL.deletingPathExtension().lastPathComponent,
-                    convertedAt: (try? fileManager.attributesOfItem(atPath: path)[.modificationDate] as? Date) ?? Date(),
+                    convertedAt: file.modifiedAt,
                     title: nil,
                     artist: nil,
                     album: nil,
@@ -303,7 +300,7 @@ class MusicLibraryStore: ObservableObject {
         }
 
         // 移除已不存在的记录
-        records.removeAll { !foundPaths.contains($0.filePath) }
+        records.removeAll { previousIDs.contains($0.id) && !foundPaths.contains(FileUtil.canonicalPath($0.filePath)) }
 
         // 按转换时间倒序
         records.sort { $0.convertedAt > $1.convertedAt }
@@ -318,6 +315,34 @@ class MusicLibraryStore: ObservableObject {
         if refreshedAny {
             saveRecords()
         }
+    }
+
+    private struct ScannedMediaFile: Sendable {
+        let path: String
+        let modifiedAt: Date
+    }
+
+    /// 文件提供器或权限检查可能阻塞文件访问，全部磁盘枚举放到后台执行。
+    nonisolated private static func collectMediaFiles(in directory: String) -> [ScannedMediaFile]? {
+        let fm = FileManager.default
+        var isDirectory: ObjCBool = false
+        guard fm.fileExists(atPath: directory, isDirectory: &isDirectory), isDirectory.boolValue,
+              let enumerator = fm.enumerator(
+                at: URL(fileURLWithPath: directory),
+                includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
+                options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
+              ) else { return nil }
+        let audioExtensions = ["mp3", "m4a", "wav", "flac", "aac", "aiff", "aif"]
+        var files: [ScannedMediaFile] = []
+        for case let url as URL in enumerator {
+            let ext = url.pathExtension.lowercased()
+            guard audioExtensions.contains(ext) || MusicRecord.videoExtensions.contains(ext),
+                  let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey]),
+                  values.isRegularFile == true else { continue }
+            files.append(ScannedMediaFile(path: FileUtil.canonicalPath(url.path),
+                                          modifiedAt: values.contentModificationDate ?? Date()))
+        }
+        return files
     }
 
     // MARK: - 查询

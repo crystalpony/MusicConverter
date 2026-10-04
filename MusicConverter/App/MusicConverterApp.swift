@@ -68,7 +68,7 @@ struct MusicConverterApp: App {
                 .preferredColorScheme(settings.appearanceMode.colorScheme)
         }
         .windowStyle(.titleBar)
-        .defaultSize(width: 800, height: 600)
+        .defaultSize(width: 1000, height: 700)
         .commands {
             CommandGroup(replacing: .appInfo) {
                 Button("关于 Tunely") {
@@ -89,9 +89,10 @@ struct MusicConverterApp: App {
         // 下载状态窗口：监视批量下载队列（可随时打开，不影响主窗口）
         Window("下载状态", id: "download-status") {
             DownloadStatusView()
+                .environmentObject(settings)
                 .preferredColorScheme(settings.appearanceMode.colorScheme)
         }
-        .defaultSize(width: 480, height: 520)
+        .defaultSize(width: 720, height: 520)
         .windowResizability(.contentMinSize)
     }
 }

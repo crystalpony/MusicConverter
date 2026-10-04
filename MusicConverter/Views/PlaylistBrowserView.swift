@@ -50,7 +50,7 @@ struct PlaylistBrowserView: View {
             }
         } message: {
             if let result = batchManager.lastResult {
-                Text("成功 \(result.completed) 首，跳过 \(result.skipped) 首，失败 \(result.failed) 首\n耗时 \(formatDuration(result.totalDuration))")
+                Text("成功 \(result.completed) 首，跳过 \(result.skipped) 首，失败 \(result.failed) 首，取消 \(result.cancelled) 首\n耗时 \(formatDuration(result.totalDuration))")
             }
         }
     }
@@ -257,7 +257,7 @@ struct PlaylistBrowserView: View {
                     VStack(spacing: 6) {
                         ProgressView(value: Double(batchManager.completedCount), total: Double(max(batchManager.totalCount, 1)))
                         HStack(spacing: 6) {
-                            Text("正在下载 \(batchManager.completedCount)/\(batchManager.totalCount)")
+                            Text(batchManager.isPaused ? "歌单已暂停，当前歌曲完成后停止" : "正在下载 \(batchManager.completedCount)/\(batchManager.totalCount)")
                             if let title = batchManager.currentDownloadingTitle {
                                 Text("·")
                                 Text(title).lineLimit(1)
@@ -496,6 +496,8 @@ struct SongRowView: View {
                 .foregroundStyle(Bauhaus.red)
                 .labelStyle(.titleAndIcon)
                 .help(task.errorMessage ?? "下载失败")
+        case .cancelled:
+            Text("已取消").font(BauhausFont.body(11)).foregroundStyle(Bauhaus.inkSecondary)
         case .skipped:
             Text("已跳过")
                 .font(BauhausFont.body(11))

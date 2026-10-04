@@ -24,7 +24,7 @@ enum AppearanceMode: String, CaseIterable, Identifiable {
 /// 全局应用设置，使用 @AppStorage 持久化
 @MainActor
 class AppSettings: ObservableObject {
-    @AppStorage("outputDirectory") var outputDirectory: String = "~/Downloads/MusicConverter"
+    @AppStorage("outputDirectory") var outputDirectory: String = FileUtil.isUpgradeDemo ? FileUtil.applicationSupportDirectory.appendingPathComponent("Output").path : "~/Downloads/MusicConverter"
     @AppStorage("defaultBitrate") var defaultBitrate: String = "320k"
     @AppStorage("proxyAddress") var proxyAddress: String = ""
     @AppStorage("cookieFilePath") var cookieFilePath: String = ""

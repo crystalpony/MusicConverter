@@ -67,6 +67,8 @@ class YtDlpService: ObservableObject {
     private let runner = ProcessRunner()
     private let toolManager = ToolManager.shared
 
+    func cancel() { runner.terminate() }
+
     /// 模拟桌面 Chrome 的 User-Agent，用于绕过部分站点的基础风控
     static let browserUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
 
@@ -83,6 +85,7 @@ class YtDlpService: ObservableObject {
         onProcessing: @escaping () -> Void = {},
         onOutput: @escaping (String) -> Void = { _ in }
     ) async throws -> (path: String, title: String) {
+        try runner.checkCancellation()
         try FileUtil.ensureDirectory(outputDir)
 
         // URL 清洗
@@ -208,6 +211,7 @@ class YtDlpService: ObservableObject {
         }
 
         let exitCode = await runner.waitUntilExit()
+        try runner.checkCancellation()
         guard exitCode == 0 else {
             if cookieAccessDenied {
                 throw ServiceError.cookieAccessDenied
@@ -230,6 +234,7 @@ class YtDlpService: ObservableObject {
         var completed: Int = 0
         var failed: Int = 0
         var skipped: Int = 0
+        var cancelled: Int = 0
         var totalDuration: TimeInterval = 0  // 总下载耗时
     }
 

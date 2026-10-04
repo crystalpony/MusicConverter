@@ -19,6 +19,8 @@ DMG_NAME="${APP_NAME}-v${VERSION}.dmg"
 echo "=== 构建 $CONFIG (${APP_NAME} ${VERSION}) ==="
 cd "$PROJECT_DIR"
 
+bash "$SCRIPT_DIR/prepare-release-tools.sh"
+
 # 构建 .app（Universal Binary: arm64 + x86_64）
 xcodebuild \
     -project "${SCHEME_NAME}.xcodeproj" \
@@ -36,6 +38,7 @@ if [ -z "$APP_PATH" ]; then
     exit 1
 fi
 
+bash "$SCRIPT_DIR/verify-release-tools.sh" "$APP_PATH/Contents/Resources"
 codesign --force --deep --sign - "$APP_PATH"
 codesign --verify --deep --strict "$APP_PATH"
 lipo "$APP_PATH/Contents/MacOS/$APP_NAME" -verify_arch x86_64 arm64

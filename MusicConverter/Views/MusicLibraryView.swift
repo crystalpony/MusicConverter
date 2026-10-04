@@ -7,6 +7,7 @@ struct MusicLibraryView: View {
     @ObservedObject var player = AudioPlayerService.shared
     @EnvironmentObject var settings: AppSettings
     
+    @ObservedObject private var localManager = LocalProcessingManager.shared
     @State private var searchText: String = ""
     @State private var viewMode: ViewMode = .list
     @State private var sortOrder: SortOrder = .newest
@@ -258,6 +259,17 @@ struct MusicLibraryView: View {
             
             Spacer()
             
+            Button("生成伴奏") {
+                if !settings.isPro && localManager.activeCount >= settings.effectiveConvertLimit {
+                    NotificationCenter.default.post(name: .showProPurchase, object: nil)
+                    return
+                }
+                localManager.enqueue(paths: [record.filePath], kind: .instrumental, settings: settings)
+                NotificationCenter.default.post(name: .showConvert, object: nil)
+            }
+            .buttonStyle(.borderless)
+            .disabled(localManager.tasks.contains { $0.inputPath == record.filePath && $0.kind == .instrumental && $0.isActive })
+
             // 转换时间
             Text(record.convertedAt, style: .relative)
                 .font(.caption2)

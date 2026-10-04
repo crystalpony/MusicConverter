@@ -56,6 +56,9 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .showVideoLibrary)) { _ in
             selectedTab = .video
         }
+        .onReceive(NotificationCenter.default.publisher(for: .showConvert)) { _ in
+            selectedTab = .convert
+        }
         .onReceive(NotificationCenter.default.publisher(for: .showDownload)) { _ in
             selectedTab = .download
         }
@@ -74,10 +77,15 @@ struct ContentView: View {
             // 顶部品牌
             HStack(spacing: 10) {
                 BauhausMark(size: 22)
-                Text("TUNELY")
-                    .font(BauhausFont.title(20))
-                    .foregroundStyle(Bauhaus.ink)
-                    .lineSpacing(1)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("TUNELY")
+                        .font(BauhausFont.title(20))
+                        .foregroundStyle(Bauhaus.ink)
+                    if FileUtil.isUpgradeDemo {
+                        Text("2.4.0 测试版").font(BauhausFont.body(11))
+                            .foregroundStyle(Bauhaus.inkSecondary)
+                    }
+                }
             }
             .padding(.horizontal, 16)
             .padding(.top, 22)

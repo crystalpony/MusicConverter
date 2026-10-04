@@ -6,17 +6,23 @@ class NcmdumpService: ObservableObject {
     private let runner = ProcessRunner()
     private let toolManager = ToolManager.shared
 
+    func cancel() { runner.terminate() }
+
     /// 解密单个 .ncm 文件
     func decrypt(
         inputPath: String,
         outputDir: String,
         onOutput: @escaping (String) -> Void = { _ in }
     ) async throws -> (path: String, format: String) {
+        try runner.checkCancellation()
         try FileUtil.ensureDirectory(outputDir)
+        let workDir = "\(outputDir)/.tunely-decrypt-\(UUID().uuidString)"
+        try FileUtil.ensureDirectory(workDir)
+        defer { try? FileManager.default.removeItem(atPath: workDir) }
 
         let ncmdump = toolManager.toolPath("ncmdump")
         // 用 -o 显式指定输出目录（ncmdump 默认输出到输入文件同目录）
-        let args: [String] = ["-o", outputDir, inputPath]
+        let args: [String] = ["-o", workDir, inputPath]
 
         var stdoutCaptured = ""
         let stream = runner.run(launchPath: ncmdump, arguments: args)
@@ -26,6 +32,7 @@ class NcmdumpService: ObservableObject {
         }
 
         let exitCode = await runner.waitUntilExit()
+        try runner.checkCancellation()
         guard exitCode == 0 else {
             throw ServiceError.processFailed("ncmdump", exitCode)
         }
@@ -33,18 +40,12 @@ class NcmdumpService: ObservableObject {
         // 优先从 [Done] ... -> 'OUTPUT_PATH' 解析实际输出路径
         if let outPath = parseDonePath(from: stdoutCaptured),
            FileManager.default.fileExists(atPath: outPath) {
-            return (outPath, FileUtil.ext(of: outPath))
+            return try publish(outPath, to: outputDir)
         }
 
         // 回退 1：在 outputDir 查找
-        if let hit = findOutput(in: outputDir, stem: FileUtil.stem(of: inputPath)) {
-            return hit
-        }
-
-        // 回退 2：在输入文件同目录查找（ncmdump 默认行为）
-        let inputDir = (inputPath as NSString).deletingLastPathComponent
-        if let hit = findOutput(in: inputDir, stem: FileUtil.stem(of: inputPath)) {
-            return hit
+        if let hit = findOutput(in: workDir, stem: FileUtil.stem(of: inputPath)) {
+            return try publish(hit.path, to: outputDir)
         }
 
         throw ServiceError.noOutputFile
@@ -75,6 +76,13 @@ class NcmdumpService: ObservableObject {
         }
 
         return results
+    }
+
+    private func publish(_ path: String, to directory: String) throws -> (path: String, format: String) {
+        let ext = FileUtil.ext(of: path)
+        let destination = FileUtil.uniqueOutputPath(in: directory, name: FileUtil.stem(of: path), extension: ext)
+        try FileManager.default.moveItem(atPath: path, toPath: destination)
+        return (destination, ext)
     }
 
     // MARK: - Helpers

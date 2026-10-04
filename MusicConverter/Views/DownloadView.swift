@@ -224,7 +224,7 @@ struct DownloadView: View {
             } else if task.status == .converting {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
-                    Text("处理中")
+                    Text(task.phaseDescription.isEmpty ? "处理中" : task.phaseDescription)
                         .font(BauhausFont.body(12))
                         .foregroundStyle(Bauhaus.blue)
                 }
@@ -237,7 +237,19 @@ struct DownloadView: View {
                     .background(statusColor(task.status).opacity(0.14))
                     .bauhausBorder(statusColor(task.status), width: 1.5, cornerRadius: 2)
             }
+            if task.isActive {
+                Button("取消") { downloadManager.cancel(task.id) }.buttonStyle(.borderless)
+            } else if task.status == .failed || task.status == .cancelled {
+                Button("重试") { downloadManager.retry(task.id, settings: settings) }
+                    .buttonStyle(.borderless).disabled(isDownloading)
+            }
+            if !task.originalOutputPath.isEmpty {
+                Button { NSWorkspace.shared.selectFile(task.originalOutputPath, inFileViewerRootedAtPath: "") } label: {
+                    Image(systemName: "folder")
+                }.buttonStyle(.borderless).help("在 Finder 中显示原曲")
+            }
         }
+        .help(task.errorMessage ?? task.phaseDescription)
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
     }
@@ -345,6 +357,7 @@ struct DownloadView: View {
         case .completed: return Bauhaus.blue
         case .failed: return Bauhaus.red
         case .skipped: return Bauhaus.yellow
+        case .cancelled: return Bauhaus.inkSecondary
         }
     }
 }

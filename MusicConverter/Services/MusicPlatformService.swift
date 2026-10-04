@@ -22,7 +22,9 @@ class MusicPlatformService: ObservableObject {
 
     // MARK: - Keychain Keys
 
-    private static let keychainService = "com.musicconverter.platform-cookies"
+    private static var keychainService: String {
+        FileUtil.isUpgradeDemo ? "com.musicconverter.platform-cookies.UpgradeDemo" : "com.musicconverter.platform-cookies"
+    }
 
     // MARK: - Init
 
@@ -75,16 +77,14 @@ class MusicPlatformService: ObservableObject {
 
     /// 获取平台对应的 Cookie 文件路径（供 yt-dlp 使用）
     func cookieFilePath(for platform: MusicPlatform) -> String? {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        let dir = appSupport.appendingPathComponent("MusicConverter/Cookies", isDirectory: true)
+        let dir = FileUtil.applicationSupportDirectory.appendingPathComponent("Cookies", isDirectory: true)
         let file = dir.appendingPathComponent("\(platform.rawValue)_cookies.txt")
         return FileManager.default.fileExists(atPath: file.path) ? file.path : nil
     }
 
     /// 获取所有已登录平台的合并 Cookie 文件路径
     func mergedCookieFilePath() -> String? {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        let dir = appSupport.appendingPathComponent("MusicConverter/Cookies", isDirectory: true)
+        let dir = FileUtil.applicationSupportDirectory.appendingPathComponent("Cookies", isDirectory: true)
         let mergedFile = dir.appendingPathComponent("merged_cookies.txt")
 
         var content = "# Netscape HTTP Cookie File\n"
@@ -433,8 +433,7 @@ class MusicPlatformService: ObservableObject {
 
     /// 保存 Netscape 格式 Cookie 文件（yt-dlp 兼容）
     private func saveNetscapeCookieFile(_ cookies: [HTTPCookie], for platform: MusicPlatform) {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        let dir = appSupport.appendingPathComponent("MusicConverter/Cookies", isDirectory: true)
+        let dir = FileUtil.applicationSupportDirectory.appendingPathComponent("Cookies", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let file = dir.appendingPathComponent("\(platform.rawValue)_cookies.txt")
 

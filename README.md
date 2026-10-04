@@ -3,13 +3,18 @@
 SwiftUI 桌面应用。构建检查：
 
 ```bash
+bash scripts/prepare-release-tools.sh
 xcodebuild -project MusicConverter.xcodeproj -scheme MusicConverter -configuration Release -destination 'generic/platform=macOS' ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build
 ```
 
-2.3.0 新增链接下载任务跨页面进度与状态查看，以及“下载并生成伴奏（保留原曲）”。伴奏在本机分离人声，原曲和伴奏分别保存；分离效果取决于音源。伴奏功能需要 Apple 芯片 Mac、macOS 14 或更新版本。首次使用需联网安装约 1 GB 的本机组件，后续复用；Intel Mac 仍可使用原有下载、转换等功能。网易云歌曲在应用代理关闭时直连，避免系统代理导致的歌曲信息 502 错误；完整音源仍取决于平台授权和账号权限。
+2.4.0 新增本地音频生成伴奏、MP3 / M4A / WAV / FLAC 导出和跨页面本地串行队列。转换、解密、伴奏与下载任务支持取消及失败重试；歌单支持暂停后续歌曲并继续。原曲成功后仅重试伴奏，下载计数不重复；重名输出另存。伴奏在本机分离人声，原曲和伴奏分别保存；分离效果取决于音源。伴奏功能需要 Apple 芯片 Mac、macOS 14 或更新版本。首次使用需联网安装约 1 GB 的本机组件，后续复用；Intel Mac 仍可使用原有下载、转换等功能。网易云歌曲在应用代理关闭时直连，避免系统代理导致的歌曲信息 502 错误；完整音源仍取决于平台授权和账号权限。
 
 改动范围、验证结果与已知限制见 [CHANGES.md](./CHANGES.md)。
 
 Pro 购买按钮打开 `https://gettunely.cn/purchase/`，并预填本机识别码。激活码由支付服务器在确认支付宝异步通知后签发；本应用只内置 Ed25519 公钥，离线验证激活码与本机 UUID 的绑定。私钥仅在服务器环境变量 `ACTIVATION_PRIVATE_KEY` 中，不得放入应用或仓库。
 
-推送 `v*` 标签会触发 `.github/workflows/release.yml` 构建 Universal DMG 并上传 GitHub Release。当前流程使用临时签名，尚未配置 Developer ID 签名与苹果公证。
+推送 `v*` 标签会触发 `.github/workflows/release.yml` 构建 Universal DMG 并上传 GitHub Release 草稿；检查安装包后再公开发布。当前流程使用临时签名，尚未配置 Developer ID 签名与苹果公证。
+
+内置 FFmpeg 和 NCM 工具已改为独立发行构建，无需 Homebrew；来源、许可证和编译参数见 `MusicConverter/Resources/Tools/README.md`。运行 `bash scripts/test-upgrade.sh` 可验证真实编码、合成 NCM、伴奏模型和可控 HTTP 队列；`scripts/build-dmg.sh` 与 CI 使用 `scripts/verify-release-tools.sh` 检查工具架构和外部依赖。
+
+Intel FFmpeg 在构建前从固定上游版本下载，并校验压缩包与二进制 SHA256；正式 App 完整内置该文件，用户无需下载工具。

@@ -2,6 +2,7 @@ import SwiftUI
 
 /// 下载状态窗口：同时监视链接下载和歌单批量下载
 struct DownloadStatusView: View {
+    @EnvironmentObject var settings: AppSettings
     @ObservedObject private var batchManager = BatchDownloadManager.shared
     @ObservedObject private var directManager = DirectDownloadManager.shared
 
@@ -23,7 +24,7 @@ struct DownloadStatusView: View {
                 taskList
             }
         }
-        .frame(minWidth: 420, idealWidth: 480, minHeight: 360, idealHeight: 520)
+        .frame(minWidth: 650, idealWidth: 720, minHeight: 360, idealHeight: 520)
         .background(Bauhaus.paper)
     }
 
@@ -36,10 +37,16 @@ struct DownloadStatusView: View {
                 .font(BauhausFont.title(20))
                 .foregroundStyle(Bauhaus.ink)
             Spacer()
+            if batchManager.isDownloading {
+                Button(batchManager.isPaused ? "继续歌单" : "暂停歌单") {
+                    if batchManager.isPaused { batchManager.resume() } else { batchManager.pause() }
+                }
+                .help("暂停只停止派发下一首，当前歌曲继续完成")
+            }
             if batchManager.isDownloading || directManager.isDownloading {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
-                    Text("任务进行中")
+                    Text(batchManager.isPaused ? "歌单已暂停" : "任务进行中")
                         .font(BauhausFont.body(12))
                         .foregroundStyle(Bauhaus.inkSecondary)
                         .monospacedDigit()
@@ -58,6 +65,7 @@ struct DownloadStatusView: View {
             countBadge("等待中", count: count(of: .pending), color: Bauhaus.inkSecondary)
             countBadge("已完成", count: count(of: .completed), color: .green)
             countBadge("失败", count: count(of: .failed), color: Bauhaus.red)
+            countBadge("已取消", count: count(of: .cancelled), color: Bauhaus.inkSecondary)
             countBadge("已跳过", count: count(of: .skipped), color: Bauhaus.yellow)
             Spacer()
         }
@@ -98,6 +106,7 @@ struct DownloadStatusView: View {
         case .failed:      return 3
         case .skipped:     return 4
         case .completed:   return 5
+        case .cancelled:   return 6
         }
     }
 
@@ -155,7 +164,7 @@ struct DownloadStatusView: View {
             } else if task.status == .converting {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
-                    Text("处理中")
+                    Text(task.phaseDescription.isEmpty ? "处理中" : task.phaseDescription)
                         .font(BauhausFont.body(11))
                         .foregroundStyle(Bauhaus.blue)
                 }
@@ -168,7 +177,23 @@ struct DownloadStatusView: View {
                     .background(statusColor(task.status).opacity(0.12))
                     .bauhausBorder(statusColor(task.status), width: 1.5, cornerRadius: 2)
             }
+            VStack(alignment: .trailing, spacing: 4) {
+                if task.isActive {
+                    Button(task.status == .pending ? "移除" : "取消") { cancel(task) }
+                } else if task.status == .failed || task.status == .cancelled {
+                    Button("重试") { retry(task) }
+                        .disabled(isDirect(task) && directManager.isDownloading)
+                }
+                if !task.originalOutputPath.isEmpty {
+                    Button("原文件") { reveal(task.originalOutputPath) }
+                }
+                if !task.instrumentalOutputPath.isEmpty {
+                    Button("伴奏") { reveal(task.instrumentalOutputPath) }
+                }
+            }
+            .buttonStyle(.borderless)
         }
+        .help(task.errorMessage ?? task.phaseDescription)
         .padding(.horizontal, 18)
         .padding(.vertical, 10)
     }
@@ -188,6 +213,8 @@ struct DownloadStatusView: View {
         case .failed:
             Image(systemName: "xmark.circle.fill")
                 .foregroundStyle(Bauhaus.red)
+        case .cancelled:
+            Image(systemName: "stop.circle").foregroundStyle(Bauhaus.inkSecondary)
         case .skipped:
             Image(systemName: "arrow.right.circle")
                 .foregroundStyle(Bauhaus.yellow)
@@ -201,7 +228,25 @@ struct DownloadStatusView: View {
         case .completed: return .green
         case .failed: return Bauhaus.red
         case .skipped: return Bauhaus.yellow
+        case .cancelled: return Bauhaus.inkSecondary
         }
+    }
+
+    private func isDirect(_ task: DownloadTask) -> Bool {
+        directManager.tasks.contains { $0.id == task.id }
+    }
+
+    private func cancel(_ task: DownloadTask) {
+        if isDirect(task) { directManager.cancel(task.id) } else { batchManager.cancel(task.id) }
+    }
+
+    private func retry(_ task: DownloadTask) {
+        if isDirect(task) { directManager.retry(task.id, settings: settings) }
+        else { batchManager.retry(task.id, settings: settings) }
+    }
+
+    private func reveal(_ path: String) {
+        NSWorkspace.shared.selectFile(path, inFileViewerRootedAtPath: "")
     }
 
     // MARK: - 空状态

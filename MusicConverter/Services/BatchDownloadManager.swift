@@ -1,202 +1,192 @@
 import Foundation
 
-/// 歌单批量下载管理器（全局单例，动态队列）
-/// 批量下载状态独立于视图生命周期：切换 Tab / 窗口后进度、任务列表不丢失；
-/// 下载进行中仍可继续追加新歌曲，自动按 songId 去重并排入队尾串行下载
+/// 歌单串行队列：暂停只停止派发下一首，取消当前项不会中断其他歌曲。
 @MainActor
 final class BatchDownloadManager: ObservableObject {
     static let shared = BatchDownloadManager()
 
-    private let ytDlpService = YtDlpService()
+    @Published private(set) var isDownloading = false
+    @Published private(set) var isPaused = false
+    @Published private(set) var tasks: [DownloadTask] = []
+    @Published private(set) var completedCount = 0
+    @Published private(set) var totalCount = 0
+    @Published private(set) var lastResult: YtDlpService.BatchResult?
+    @Published var showResult = false
 
-    /// 是否有队列在下载
-    @Published var isDownloading: Bool = false
-    /// 本轮会话所有任务（含追加的，按 songId 对应）
-    @Published var tasks: [DownloadTask] = []
-    /// 整体进度（已处理数, 总数；追加歌曲后总数动态增长）
-    @Published var completedCount: Int = 0
-    @Published var totalCount: Int = 0
-    /// 最近一轮下载结果
-    @Published var lastResult: YtDlpService.BatchResult?
-    /// 是否展示结果弹窗
-    @Published var showResult: Bool = false
-
-    /// 待下载队列（与 tasks 中 pending 项一一对应）
-    private var queue: [(song: PlatformSong, format: DownloadFormat, playlistName: String)] = []
-    /// songId -> tasks 下标索引（会话内 tasks 只追加不删除，下标稳定），列表渲染 O(1) 查询
+    private struct Request {
+        let song: PlatformSong
+        let format: DownloadFormat
+        let outputDirectory: String
+        let bitrate: String
+    }
+    private let makeService: @MainActor () -> YtDlpService
+    private var queue: [UUID] = []
+    private var requests: [UUID: Request] = [:]
     private var taskIndexBySongId: [String: Int] = [:]
-    /// 串行下载工作协程（nil 表示空闲）
     private var worker: Task<Void, Never>?
+    private var activeID: UUID?
+    private var activeService: YtDlpService?
+    private var cancellationRequested = false
+    private var currentSettings: AppSettings?
     private var sessionStart = Date()
-    private var sessionResult = YtDlpService.BatchResult()
 
-    private init() {}
+    // 可替换服务工厂供集成测试使用；生产实例仍运行内嵌 yt-dlp。
+    init(makeService: @escaping @MainActor () -> YtDlpService = { YtDlpService() }) {
+        self.makeService = makeService
+    }
 
-    /// 按歌曲 ID 查询本轮任务状态（O(1)，供列表每行渲染调用）
     func task(forSongId id: String) -> DownloadTask? {
-        guard let idx = taskIndexBySongId[id] else { return nil }
-        return tasks[idx]
+        guard let index = taskIndexBySongId[id] else { return nil }
+        return tasks[index]
     }
 
-    /// 当前正在下载的歌曲标题（用于进度条文案）
     var currentDownloadingTitle: String? {
-        tasks.first { $0.status == .downloading }?.title
+        tasks.first { $0.status == .downloading || $0.status == .converting }?.title
     }
 
-    /// 队列中未处理完的数量（待下载 + 下载中），用于免费配额预占计算
-    var activeCount: Int {
-        tasks.filter { $0.status == .pending || $0.status == .downloading }.count
-    }
+    var activeCount: Int { tasks.filter(\.isActive).count }
 
-    /// 歌曲是否已在队列中（待下载或下载中，避免重复添加）
-    func isQueued(songId: String) -> Bool {
-        guard let t = task(forSongId: songId) else { return false }
-        return t.status == .pending || t.status == .downloading
-    }
+    func isQueued(songId: String) -> Bool { task(forSongId: songId)?.isActive == true }
 
-    /// 追加歌曲到下载队列（下载中也可继续添加；已在队列中的自动跳过）
-    /// 本地已存在的歌曲不下载，直接以"已跳过"状态展示在状态窗口
-    func enqueue(
-        songs: [PlatformSong],
-        format: DownloadFormat,
-        playlistName: String,
-        settings: AppSettings
-    ) {
+    func enqueue(songs: [PlatformSong], format: DownloadFormat, playlistName: String, settings: AppSettings) {
         let newSongs = songs.filter { !isQueued(songId: $0.id) }
         guard !newSongs.isEmpty else { return }
-
-        // 空闲状态开新一轮会话：清空上一轮任务与统计
-        if worker == nil {
+        if worker == nil && queue.isEmpty {
             tasks = []
+            requests = [:]
             taskIndexBySongId = [:]
-            completedCount = 0
-            totalCount = 0
-            sessionResult = YtDlpService.BatchResult()
             sessionStart = Date()
+            isPaused = false
         }
-
-        let sync = LocalSongSyncService.shared
-        var enqueuedCount = 0
-
+        currentSettings = settings
+        showResult = false
         for song in newSongs {
-            // 本地已存在 → 直接标记"已跳过"，不进下载队列
-            if sync.isDownloaded(song) {
-                guard task(forSongId: song.id) == nil else { continue }
-                appendTask(makeTask(
-                    for: song, format: format, playlistName: playlistName,
-                    settings: settings, status: .skipped
-                ))
-                sessionResult.skipped += 1
-                totalCount += 1
-                continue
+            guard task(forSongId: song.id) == nil else { continue }
+            let exists = LocalSongSyncService.shared.isDownloaded(song)
+            let task = DownloadTask(
+                url: song.downloadURL, title: song.title, platform: song.platform.rawValue,
+                status: exists ? .skipped : .pending, bitrate: settings.defaultBitrate, format: format.rawValue,
+                sourcePlaylist: playlistName, artist: song.artist, duration: song.duration,
+                sourcePlatform: song.platform.rawValue, songId: song.id
+            )
+            taskIndexBySongId[song.id] = tasks.count
+            tasks.append(task)
+            if !exists {
+                requests[task.id] = Request(song: song, format: format,
+                                            outputDirectory: settings.resolvedOutputDirectory, bitrate: settings.defaultBitrate)
+                queue.append(task.id)
             }
-
-            appendTask(makeTask(
-                for: song, format: format, playlistName: playlistName,
-                settings: settings, status: .pending
-            ))
-            queue.append((song, format, playlistName))
-            totalCount += 1
-            enqueuedCount += 1
         }
-        completedCount = sessionResult.completed + sessionResult.failed + sessionResult.skipped
+        refreshStatistics()
+        startWorker()
+    }
 
-        if worker == nil && enqueuedCount > 0 {
-            isDownloading = true
-            worker = Task { await self.processQueue(settings: settings) }
+    func pause() {
+        guard isDownloading else { return }
+        isPaused = true
+    }
+
+    func resume() {
+        isPaused = false
+        startWorker()
+    }
+
+    func cancel(_ id: UUID) {
+        guard let task = tasks.first(where: { $0.id == id }), task.isActive else { return }
+        if activeID == id {
+            cancellationRequested = true
+            update(id) { $0.phaseDescription = "取消中…" }
+            activeService?.cancel()
+        } else {
+            queue.removeAll { $0 == id }
+            update(id) { $0.status = .cancelled; $0.phaseDescription = "已取消" }
+            refreshStatistics()
+            if worker == nil && queue.isEmpty { finishSession() }
         }
     }
 
-    /// 追加任务并维护 songId 索引
-    private func appendTask(_ task: DownloadTask) {
-        tasks.append(task)
-        taskIndexBySongId[task.songId] = tasks.count - 1
+    func retry(_ id: UUID, settings: AppSettings) {
+        guard let task = tasks.first(where: { $0.id == id }),
+              task.status == .failed || task.status == .cancelled, requests[id] != nil else { return }
+        guard settings.isPro || activeCount < settings.remainingFreeDownloads else { return }
+        currentSettings = settings
+        showResult = false
+        update(id) { $0.status = .pending; $0.errorMessage = nil; $0.progress = 0; $0.phaseDescription = "等待中" }
+        queue.append(id)
+        refreshStatistics()
+        startWorker()
     }
 
-    /// 构造下载任务
-    private func makeTask(
-        for song: PlatformSong,
-        format: DownloadFormat,
-        playlistName: String,
-        settings: AppSettings,
-        status: DownloadTask.TaskStatus
-    ) -> DownloadTask {
-        DownloadTask(
-            url: song.downloadURL,
-            title: song.title,
-            platform: song.platform.rawValue,
-            status: status,
-            bitrate: settings.defaultBitrate,
-            format: format.rawValue,
-            sourcePlaylist: playlistName,
-            artist: song.artist,
-            duration: song.duration,
-            sourcePlatform: song.platform.rawValue,
-            songId: song.id
-        )
+    private func startWorker() {
+        isDownloading = activeID != nil || !queue.isEmpty
+        guard worker == nil, !isPaused, !queue.isEmpty, let settings = currentSettings else { return }
+        worker = Task { await processQueue(settings: settings) }
     }
 
-    /// 串行消费队列，直到全部下完（期间追加的会继续处理）
     private func processQueue(settings: AppSettings) async {
-        while !queue.isEmpty {
-            let item = queue.removeFirst()
-            guard let idx = taskIndexBySongId[item.song.id],
-                  tasks[idx].status == .pending else { continue }
-
-            tasks[idx].status = .downloading
-
+        while !queue.isEmpty && !isPaused {
+            let id = queue.removeFirst()
+            guard let request = requests[id] else { continue }
+            activeID = id
+            cancellationRequested = false
+            let service = makeService()
+            activeService = service
+            update(id) { $0.status = .downloading; $0.phaseDescription = "下载中" }
             do {
-                let result = try await ytDlpService.download(
-                    url: item.song.downloadURL,
-                    outputDir: settings.resolvedOutputDirectory,
-                    format: item.format,
-                    bitrate: settings.defaultBitrate,
-                    cookieFile: settings.effectiveCookieFilePath,
-                    cookiesFromBrowser: settings.effectiveCookieBrowser,
+                let result = try await service.download(
+                    url: request.song.downloadURL, outputDir: request.outputDirectory,
+                    format: request.format, bitrate: request.bitrate,
+                    cookieFile: settings.effectiveCookieFilePath, cookiesFromBrowser: settings.effectiveCookieBrowser,
                     proxy: settings.useProxy ? settings.proxyAddress : nil,
-                    onProgress: { [weak self] progress in
-                        // tasks 在会话内只追加不删除，idx 稳定
-                        self?.tasks[idx].progress = progress
-                    }
+                    onProgress: { [weak self] value in self?.update(id) { $0.progress = value } },
+                    onProcessing: { [weak self] in self?.update(id) { $0.status = .converting; $0.phaseDescription = "下载后处理" } }
                 )
-
-                tasks[idx].status = .completed
-                tasks[idx].outputPath = result.path
-                tasks[idx].title = result.title
-                sessionResult.completed += 1
-
-                // 入库到音乐库 + 登记本地同步索引 + 更新统计（每首约节省 2 分钟手动操作）
-                MusicLibraryStore.shared.addRecord(
-                    filePath: result.path,
-                    sourceFileName: item.song.title
-                )
-                LocalSongSyncService.shared.register(
-                    title: item.song.title,
-                    artist: item.song.artist,
-                    filePath: result.path
-                )
+                update(id) {
+                    $0.status = .completed; $0.progress = 1; $0.outputPath = result.path
+                    $0.originalOutputPath = result.path; $0.title = result.title; $0.phaseDescription = "已完成"
+                }
+                MusicLibraryStore.shared.addRecord(filePath: result.path, sourceFileName: request.song.title)
+                LocalSongSyncService.shared.register(title: request.song.title, artist: request.song.artist, filePath: result.path)
                 settings.totalDownloadCount += 1
                 settings.totalSavedMinutes += 2
-
             } catch {
-                // 判断是否为"已存在"跳过
-                if error.localizedDescription.contains("already exists") {
-                    tasks[idx].status = .skipped
-                    sessionResult.skipped += 1
-                } else {
-                    tasks[idx].status = .failed
-                    tasks[idx].errorMessage = error.localizedDescription
-                    sessionResult.failed += 1
+                let cancelled = error is CancellationError || cancellationRequested
+                update(id) {
+                    $0.status = cancelled ? .cancelled : .failed
+                    $0.errorMessage = cancelled ? nil : error.localizedDescription
+                    $0.phaseDescription = cancelled ? "已取消" : "失败"
                 }
             }
-
-            completedCount = sessionResult.completed + sessionResult.failed + sessionResult.skipped
+            activeID = nil
+            activeService = nil
+            refreshStatistics()
         }
-
-        sessionResult.totalDuration = Date().timeIntervalSince(sessionStart)
-        lastResult = sessionResult
-        isDownloading = false
-        showResult = true
         worker = nil
+        if queue.isEmpty { finishSession() }
+    }
+
+    private func refreshStatistics() {
+        totalCount = tasks.count
+        completedCount = tasks.filter { !$0.isActive }.count
+        isDownloading = activeID != nil || !queue.isEmpty
+    }
+
+    private func finishSession() {
+        refreshStatistics()
+        isDownloading = false
+        isPaused = false
+        var result = YtDlpService.BatchResult()
+        result.completed = tasks.filter { $0.status == .completed }.count
+        result.failed = tasks.filter { $0.status == .failed }.count
+        result.skipped = tasks.filter { $0.status == .skipped }.count
+        result.cancelled = tasks.filter { $0.status == .cancelled }.count
+        result.totalDuration = Date().timeIntervalSince(sessionStart)
+        lastResult = result
+        showResult = true
+    }
+
+    private func update(_ id: UUID, _ change: (inout DownloadTask) -> Void) {
+        guard let index = tasks.firstIndex(where: { $0.id == id }) else { return }
+        change(&tasks[index])
     }
 }

@@ -28,8 +28,11 @@ final class AudioSeparatorService {
         rootDirectory.appendingPathComponent("installed-version")
     }
 
+    func cancel() { runner.terminate() }
+
     /// 首次使用自动下载 Python 和分离引擎，后续复用本地环境。
     func prepare(onOutput: @escaping (String) -> Void) async throws {
+        try runner.checkCancellation()
         guard #available(macOS 14.0, *) else {
             throw ServiceError.invalidInput("伴奏功能需要 macOS 14 或更新版本")
         }
@@ -79,6 +82,7 @@ final class AudioSeparatorService {
         outputDirectory: String,
         onOutput: @escaping (String) -> Void
     ) async throws -> String {
+        try runner.checkCancellation()
         guard fileManager.isExecutableFile(atPath: executable.path) else {
             throw ServiceError.toolNotFound("audio-separator")
         }
@@ -124,9 +128,11 @@ final class AudioSeparatorService {
         environment: [String: String] = [:],
         onOutput: @escaping (String) -> Void
     ) async throws {
+        try runner.checkCancellation()
         let stream = runner.run(launchPath: path, arguments: arguments, environment: environment)
         for await line in stream { onOutput(line) }
         let exitCode = await runner.waitUntilExit()
+        try runner.checkCancellation()
         guard exitCode == 0 else {
             throw ServiceError.processFailed((path as NSString).lastPathComponent, exitCode)
         }

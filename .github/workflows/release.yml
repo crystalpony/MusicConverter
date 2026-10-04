@@ -13,6 +13,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Prepare pinned portable tools
+        run: bash scripts/prepare-release-tools.sh
+
       - name: Build Universal Binary
         run: |
           xcodebuild -project MusicConverter.xcodeproj \
@@ -26,6 +29,7 @@ jobs:
       - name: Sign (ad-hoc)
         run: |
           APP_PATH=$(find build -name "Tunely.app" -type d | head -1)
+          bash scripts/verify-release-tools.sh "$APP_PATH/Contents/Resources"
           codesign --force --deep --sign - "$APP_PATH"
           codesign --verify --deep --strict "$APP_PATH"
           lipo "$APP_PATH/Contents/MacOS/Tunely" -verify_arch x86_64 arm64
@@ -46,5 +50,5 @@ jobs:
             gh release upload ${{ github.ref_name }} Tunely-*.dmg --clobber
           else
             gh release create ${{ github.ref_name }} Tunely-*.dmg \
-              --title "${{ github.ref_name }}" --generate-notes
+              --title "${{ github.ref_name }}" --draft --generate-notes
           fi

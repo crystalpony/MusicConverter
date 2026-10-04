@@ -13,6 +13,15 @@ struct DownloadTask: Identifiable {
     var bitrate: String = "320k"
     var format: String = DownloadFormat.audioMP3.rawValue
     var errorMessage: String?
+    var phaseDescription: String = ""
+    /// 下载和伴奏分开保存；伴奏失败重试时复用原曲。
+    var originalOutputPath: String = ""
+    var instrumentalOutputPath: String = ""
+    var hasCountedDownload = false
+
+    var isActive: Bool {
+        status == .pending || status == .downloading || status == .converting
+    }
 
     // MARK: - v2.0 歌单批量下载扩展字段
 
@@ -34,5 +43,6 @@ struct DownloadTask: Identifiable {
         case completed = "已完成"
         case failed = "失败"
         case skipped = "已跳过"
+        case cancelled = "已取消"
     }
 }
