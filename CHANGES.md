@@ -5,7 +5,7 @@
 - 修改范围：在 v2.3.0 正式源码上合入本地伴奏、多格式导出和任务控制；版本 2.4.0，构建号 4。保留正式版支付、公钥激活和网易云直连实现。
 - 修改文件：App、Models、下载/本地处理/音乐库服务及相关 Views；新增 LocalProcessingManager、Tests 和测试/工具准备及检查脚本；Resources/Tools、ncmdump、ToolManager、ProcessRunner、Xcode 工程、.gitignore 与发布 workflow；同步 README。
 - 修改原因：补齐本地处理入口和队列控制，修复同名输出覆盖、主线程目录扫描及发行工具对开发机 Homebrew 的依赖。
-- 验证：双架构 Release 构建通过；工具无 Homebrew 动态依赖；x86_64 工具在本机 Rosetta 下实际导出四种格式和解密通过。19 项完整回归和安装包结果见发行说明。
+- 验证：双架构 Release 构建通过；工具无 Homebrew 动态依赖；x86_64 工具在本机 Rosetta 下实际导出四种格式和解密通过。19 项完整回归通过；Actions `37212515584` 成功，实际云端 DMG 镜像、版本/构建号、生产标识、双架构与严格签名检查通过。安装包 SHA256 `7f04fc01980750ea915527046b5f0cb19ae96c67125fdcd9860d4a60ce31b3ee`。公开 Release 与 latest 已验证，匿名下载直链 200；应用更新服务可识别新版。
 - 对现有功能的影响：保留生产设置、平台 Cookie、Pro 授权及原下载/视频流程。Intel 支持基础功能；伴奏仅 Apple 芯片 macOS 14+。
 - 未验证：独立 Intel Mac 和 macOS 13 实机、全新分离组件安装、真实歌曲听感和新付款交易；应用仍为 ad-hoc 签名，未经 Apple 公证。
 

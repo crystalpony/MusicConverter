@@ -18,3 +18,5 @@ Pro 购买按钮打开 `https://gettunely.cn/purchase/`，并预填本机识别�
 内置 FFmpeg 和 NCM 工具已改为独立发行构建，无需 Homebrew；来源、许可证和编译参数见 `MusicConverter/Resources/Tools/README.md`。运行 `bash scripts/test-upgrade.sh` 可验证真实编码、合成 NCM、伴奏模型和可控 HTTP 队列；`scripts/build-dmg.sh` 与 CI 使用 `scripts/verify-release-tools.sh` 检查工具架构和外部依赖。
 
 Intel FFmpeg 在构建前从固定上游版本下载，并校验压缩包与二进制 SHA256；正式 App 完整内置该文件，用户无需下载工具。
+
+2026-10-04 已公开 [v2.4.0](https://github.com/crystalpony/MusicConverter/releases/tag/v2.4.0)。Actions `37212515584` 成功，19 项集成回归通过，实际云端 DMG 的版本（2.4.0 / 4）、双架构、签名和工具检查通过；SHA256 `7f04fc01980750ea915527046b5f0cb19ae96c67125fdcd9860d4a60ce31b3ee`。更新检查可识别新版，官网已同步部署。
