@@ -122,3 +122,22 @@ struct MusicPlatformAccount: Codable {
         status == .loggedIn
     }
 }
+
+/// B 站下载账号：与音乐歌单账号分开，避免把视频登录态混入歌单平台模型。
+struct BilibiliAccount {
+    var status: AccountStatus = .loggedOut
+    var uid: String = ""
+    var nickname: String = ""
+    var avatarURL: String = ""
+    var isPremium: Bool = false
+    var loginTime: Date?
+
+    var isLoggedIn: Bool {
+        status == .loggedIn
+    }
+
+    var membershipLabel: String {
+        if isPremium { return "大会员" }
+        return isLoggedIn ? "普通账号" : "未登录"
+    }
+}

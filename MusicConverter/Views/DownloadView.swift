@@ -5,11 +5,13 @@ struct DownloadView: View {
     @EnvironmentObject var settings: AppSettings
     @Environment(\.openWindow) private var openWindow
     @ObservedObject private var downloadManager = DirectDownloadManager.shared
+    @ObservedObject private var platformService = MusicPlatformService.shared
 
     @State private var urlInput: String = ""
     private var tasks: [DownloadTask] { downloadManager.tasks }
     private var isDownloading: Bool { downloadManager.isDownloading }
     private var logOutput: String { downloadManager.logOutput }
+    private var isBusy: Bool { isDownloading || isProbingBilibili }
 
     /// 格式选择对话框
     @State private var pendingURL: String?
@@ -17,6 +19,19 @@ struct DownloadView: View {
     @State private var showFormatSheet: Bool = false
     @State private var selectedFormat: DownloadFormat = .audioMP3
     @State private var createInstrumental = false
+
+    /// B 站视频：清晰度、弹幕和登录态选项
+    @State private var bilibiliProbe: YtDlpService.BilibiliProbe?
+    @State private var showBilibiliOptions = false
+    @State private var selectedVideoQuality = VideoQualityOption.highestAvailable
+    @State private var writeBilibiliDanmaku = true
+    @State private var mergeAllParts = true
+    @State private var isProbingBilibili = false
+    @State private var showBilibiliLogin = false
+
+    /// 多分P视频：探测结果与拼接确认弹窗
+    @State private var partProbe: YtDlpService.PlaylistProbe?
+    @State private var showMergeSheet: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -54,7 +69,25 @@ struct DownloadView: View {
         .sheet(isPresented: $showFormatSheet) {
             formatSheet
         }
-
+        .sheet(isPresented: $showBilibiliOptions) {
+            bilibiliOptionsSheet
+        }
+        .confirmationDialog("检测到多分集视频", isPresented: $showMergeSheet, titleVisibility: .visible) {
+            Button("下载全部并拼接为完整版（推荐）") {
+                startMergedDownload()
+            }
+            Button("仅下载当前分集") {
+                beginSingleDownload()
+            }
+            Button("取消", role: .cancel) {
+                pendingURL = nil
+                partProbe = nil
+            }
+        } message: {
+            if let probe = partProbe {
+                Text("「\(probe.title)」共 \(probe.partCount) 个分集。拼接为完整版会依次下载全部分集，并无损合并成一个 MP4 文件。")
+            }
+        }
     }
 
     /// 格式选择弹窗的引导文案
@@ -64,6 +97,9 @@ struct DownloadView: View {
             lines.append("来源：\(pendingPlatform)")
         }
         lines.append("要看视频选「视频 MP4」；只要音乐选「仅音频 MP3」。首次生成伴奏会自动下载本机分离组件，约需 1 GB 空间。")
+        if pendingPlatform == "Bilibili" {
+            lines.append("选择视频格式后，可继续选择清晰度并保存弹幕。")
+        }
         return lines.joined(separator: "\n")
     }
 
@@ -97,11 +133,100 @@ struct DownloadView: View {
         .frame(width: 480)
     }
 
+    private var bilibiliOptionsSheet: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("B 站视频下载选项")
+                .font(BauhausFont.title(20))
+            if let probe = bilibiliProbe {
+                Text(probe.title)
+                    .font(BauhausFont.body(13))
+                    .foregroundStyle(Bauhaus.ink)
+                    .lineLimit(2)
+
+                Text("清晰度")
+                    .font(BauhausFont.heading(13))
+                Picker("清晰度", selection: $selectedVideoQuality) {
+                    ForEach(probe.qualities) { quality in
+                        Text(quality.label).tag(quality)
+                    }
+                }
+                .pickerStyle(.radioGroup)
+                .labelsHidden()
+
+                if !probe.unavailableQualities.isEmpty {
+                    Text("当前账号未取得：\(probe.unavailableQualities.joined(separator: "、"))")
+                        .font(BauhausFont.body(11))
+                        .foregroundStyle(Bauhaus.red)
+                }
+                if let hint = probe.accountHint {
+                    Text(hint)
+                        .font(BauhausFont.body(11))
+                        .foregroundStyle(Bauhaus.inkSecondary)
+                }
+                HStack {
+                    if platformService.bilibiliAccount.isLoggedIn {
+                        Image(systemName: platformService.bilibiliAccount.isPremium ? "crown.fill" : "person.fill")
+                            .foregroundStyle(platformService.bilibiliAccount.isPremium ? Color.orange : Color.secondary)
+                        Text("\(platformService.bilibiliAccount.nickname) · \(platformService.bilibiliAccount.membershipLabel)")
+                            .font(BauhausFont.body(11))
+                    } else {
+                        Text("会员画质需要登录 B 站大会员账号")
+                            .font(BauhausFont.body(11))
+                            .foregroundStyle(Bauhaus.inkSecondary)
+                    }
+                    Spacer()
+                    Button(platformService.bilibiliAccount.isLoggedIn ? "切换账号" : "登录 B 站") {
+                        showBilibiliLogin = true
+                    }
+                    .controlSize(.small)
+                }
+
+                Toggle("同时保存 B 站弹幕（XML + ASS）", isOn: $writeBilibiliDanmaku)
+                    .font(BauhausFont.body(12))
+                Text("ASS 与视频同名，支持弹幕的播放器会自动读取。")
+                    .font(BauhausFont.body(10))
+                    .foregroundStyle(Bauhaus.inkSecondary)
+
+                if probe.partCount > 1 {
+                    Divider()
+                    Toggle("下载全部 \(probe.partCount) 个分集并拼接为完整版", isOn: $mergeAllParts)
+                        .font(BauhausFont.body(12))
+                }
+            }
+
+            HStack {
+                Button("取消") {
+                    showBilibiliOptions = false
+                    bilibiliProbe = nil
+                    pendingURL = nil
+                }
+                Spacer()
+                Button("开始下载") {
+                    confirmBilibiliOptions()
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .buttonStyle(.bordered)
+        .padding(24)
+        .frame(width: 520)
+        .sheet(isPresented: $showBilibiliLogin, onDismiss: handleBilibiliLoginDismiss) {
+            BilibiliLoginView()
+        }
+    }
+
+    private func handleBilibiliLoginDismiss() {
+        guard platformService.bilibiliAccount.isLoggedIn else { return }
+        bilibiliProbe = nil
+        showBilibiliOptions = false
+        startDownload()
+    }
+
     private func chooseFormat(_ format: DownloadFormat, createInstrumental: Bool = false) {
         selectedFormat = format
         self.createInstrumental = createInstrumental
         showFormatSheet = false
-        beginSingleDownload()
+        startDownload()
     }
 
     // MARK: - 输入栏
@@ -132,11 +257,11 @@ struct DownloadView: View {
                 .foregroundStyle(.white)
                 .padding(.horizontal, 22)
                 .padding(.vertical, 13)
-                .background((urlInput.isEmpty || isDownloading) ? Bauhaus.inkSecondary : Bauhaus.blue)
+                .background((urlInput.isEmpty || isBusy) ? Bauhaus.inkSecondary : Bauhaus.blue)
                 .bauhausBorder(width: 2)
             }
             .buttonStyle(.plain)
-            .disabled(urlInput.isEmpty || isDownloading)
+            .disabled(urlInput.isEmpty || isBusy)
         }
     }
 
@@ -241,7 +366,7 @@ struct DownloadView: View {
                 Button("取消") { downloadManager.cancel(task.id) }.buttonStyle(.borderless)
             } else if task.status == .failed || task.status == .cancelled {
                 Button("重试") { downloadManager.retry(task.id, settings: settings) }
-                    .buttonStyle(.borderless).disabled(isDownloading)
+                    .buttonStyle(.borderless).disabled(isBusy)
             }
             if !task.originalOutputPath.isEmpty {
                 Button { NSWorkspace.shared.selectFile(task.originalOutputPath, inFileViewerRootedAtPath: "") } label: {
@@ -296,7 +421,7 @@ struct DownloadView: View {
 
     /// 弹出格式选择（不再直接下载）
     private func promptFormat() {
-        guard !isDownloading else { return }
+        guard !isBusy else { return }
         let rawInput = urlInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawInput.isEmpty else { return }
         // BT / 磁力链接暂不支持
@@ -324,17 +449,117 @@ struct DownloadView: View {
         showFormatSheet = true
     }
 
+    /// 用户选定格式后：B 站视频读取清晰度、登录态和分集信息
+    private func startDownload() {
+        guard let cleanedURL = pendingURL else { return }
+
+        // 音频下载保持原有单集行为
+        guard selectedFormat.isVideo, pendingPlatform == "Bilibili" else {
+            beginSingleDownload()
+            return
+        }
+
+        isProbingBilibili = true
+        downloadManager.appendLog("[检测] 正在读取 B 站清晰度、登录态和分集信息…")
+        Task {
+            let probe = await downloadManager.probeBilibiliVideo(
+                url: cleanedURL,
+                cookieFile: settings.effectiveCookieFilePath,
+                cookiesFromBrowser: settings.effectiveCookieBrowser,
+                proxy: settings.useProxy ? settings.proxyAddress : nil
+            )
+            isProbingBilibili = false
+            if let probe {
+                bilibiliProbe = probe
+                selectedVideoQuality = .highestAvailable
+                writeBilibiliDanmaku = true
+                mergeAllParts = probe.partCount > 1
+                showBilibiliOptions = true
+                let available = probe.qualities.filter(\.isAvailable).map(\.label).joined(separator: "、")
+                downloadManager.appendLog("[检测] 可用画质：\(available)")
+                if let hint = probe.accountHint {
+                    downloadManager.appendLog("[提示] \(hint)")
+                }
+            } else {
+                downloadManager.appendLog("[提示] 清晰度探测失败，继续检测分集并按最高可用画质下载")
+                let legacyProbe = await downloadManager.probeParts(
+                    url: cleanedURL,
+                    cookieFile: settings.effectiveCookieFilePath,
+                    cookiesFromBrowser: settings.effectiveCookieBrowser,
+                    proxy: settings.useProxy ? settings.proxyAddress : nil
+                )
+                if let legacyProbe {
+                    downloadManager.appendLog("[检测] 「\(legacyProbe.title)」共 \(legacyProbe.partCount) 个分集")
+                    partProbe = legacyProbe
+                    showMergeSheet = true
+                } else {
+                    beginSingleDownload()
+                }
+            }
+        }
+    }
+
+    private func confirmBilibiliOptions() {
+        guard let probe = bilibiliProbe, let cleanedURL = pendingURL, canStartDownload() else { return }
+        let merge = mergeAllParts && probe.partCount > 1
+        downloadManager.start(
+            url: cleanedURL,
+            platform: pendingPlatform,
+            format: selectedFormat,
+            mergedTitle: merge ? probe.title : nil,
+            partCount: merge ? probe.partCount : 0,
+            maxVideoHeight: selectedVideoQuality.height,
+            writeBilibiliDanmaku: writeBilibiliDanmaku,
+            settings: settings
+        )
+        finishPendingInput()
+    }
+
+    private func canStartDownload() -> Bool {
+        if !settings.isPro && settings.isDownloadLimitReached {
+            downloadManager.appendLog("[限制] 免费试下载 \(AppSettings.freeDownloadLimit) 首已用完，请升级 Pro 解锁无限下载")
+            pendingURL = nil
+            partProbe = nil
+            bilibiliProbe = nil
+            showBilibiliOptions = false
+            NotificationCenter.default.post(name: .showProPurchase, object: nil)
+            return false
+        }
+        return true
+    }
+
+    private func finishPendingInput() {
+        urlInput = ""
+        pendingURL = nil
+        partProbe = nil
+        bilibiliProbe = nil
+        showBilibiliOptions = false
+        createInstrumental = false
+    }
+
+    /// 下载全部分集并拼接为完整版
+    private func startMergedDownload() {
+        guard let cleanedURL = pendingURL, let probe = partProbe else { return }
+
+        guard canStartDownload() else { return }
+
+        downloadManager.start(
+            url: cleanedURL,
+            platform: pendingPlatform,
+            format: selectedFormat,
+            mergedTitle: probe.title,
+            partCount: probe.partCount,
+            writeBilibiliDanmaku: writeBilibiliDanmaku,
+            settings: settings
+        )
+        finishPendingInput()
+    }
+
     /// 单集下载（原有流程）
     private func beginSingleDownload() {
         guard let cleanedURL = pendingURL else { return }
 
-        // 免费版累计下载限制（试下载 5 首）
-        if !settings.isPro && settings.isDownloadLimitReached {
-            downloadManager.appendLog("[限制] 免费试下载 \(AppSettings.freeDownloadLimit) 首已用完，请升级 Pro 解锁无限下载")
-            pendingURL = nil
-            NotificationCenter.default.post(name: .showProPurchase, object: nil)
-            return
-        }
+        guard canStartDownload() else { return }
 
         let fmt = selectedFormat
 
@@ -343,11 +568,11 @@ struct DownloadView: View {
             platform: pendingPlatform,
             format: fmt,
             createInstrumental: createInstrumental,
+            maxVideoHeight: selectedVideoQuality.height,
+            writeBilibiliDanmaku: writeBilibiliDanmaku,
             settings: settings
         )
-        urlInput = ""
-        pendingURL = nil
-        createInstrumental = false
+        finishPendingInput()
     }
 
     private func statusColor(_ status: DownloadTask.TaskStatus) -> Color {

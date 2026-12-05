@@ -13,8 +13,11 @@ final class DirectDownloadManager: ObservableObject {
         let url: String
         let format: DownloadFormat
         let createInstrumental: Bool
+        let mergedTitle: String?
         let outputDirectory: String
         let bitrate: String
+        let maxVideoHeight: Int?
+        let writeBilibiliDanmaku: Bool
     }
     private var requests: [UUID: Request] = [:]
     private var activeID: UUID?
@@ -24,9 +27,29 @@ final class DirectDownloadManager: ObservableObject {
 
     private init() {}
 
+    func probeParts(url: String, cookieFile: String?, cookiesFromBrowser: String?, proxy: String?) async -> YtDlpService.PlaylistProbe? {
+        await YtDlpService().probeParts(url: url, cookieFile: cookieFile,
+                                      cookiesFromBrowser: cookiesFromBrowser, proxy: proxy)
+    }
+
+    func probeBilibiliVideo(
+        url: String,
+        cookieFile: String?,
+        cookiesFromBrowser: String?,
+        proxy: String?
+    ) async -> YtDlpService.BilibiliProbe? {
+        await YtDlpService().probeBilibiliVideo(
+            url: url,
+            cookieFile: cookieFile,
+            cookiesFromBrowser: cookiesFromBrowser,
+            proxy: proxy
+        )
+    }
+
     func start(
         url: String, platform: String, format: DownloadFormat,
-        createInstrumental: Bool = false,
+        createInstrumental: Bool = false, mergedTitle: String? = nil, partCount: Int = 0,
+        maxVideoHeight: Int? = nil, writeBilibiliDanmaku: Bool = false,
         settings: AppSettings
     ) {
         guard !isDownloading else { return }
@@ -34,15 +57,20 @@ final class DirectDownloadManager: ObservableObject {
             for old in tasks.prefix(tasks.count - 199) { requests.removeValue(forKey: old.id) }
             tasks.removeFirst(tasks.count - 199)
         }
+        let qualitySuffix = maxVideoHeight.map { " · \($0)P" } ?? ""
+        let danmakuSuffix = writeBilibiliDanmaku ? " · 弹幕" : ""
         let task = DownloadTask(
-            url: url, title: "",
+            url: url, title: mergedTitle.map { "\($0)（共 \(partCount) 集）" } ?? "",
             platform: platform, bitrate: settings.defaultBitrate,
-            format: createInstrumental ? "MP3 + 伴奏" : format.rawValue
+            format: (mergedTitle != nil ? "完整版拼接 MP4" : (createInstrumental ? "MP3 + 伴奏" : format.rawValue))
+                + qualitySuffix + danmakuSuffix
         )
         tasks.append(task)
         requests[task.id] = Request(url: url, format: format, createInstrumental: createInstrumental,
-                                    outputDirectory: settings.resolvedOutputDirectory,
-                                    bitrate: settings.defaultBitrate)
+                                    mergedTitle: mergedTitle, outputDirectory: settings.resolvedOutputDirectory,
+                                    bitrate: settings.defaultBitrate,
+                                    maxVideoHeight: maxVideoHeight,
+                                    writeBilibiliDanmaku: writeBilibiliDanmaku)
         begin(task.id, settings: settings)
     }
 
@@ -80,14 +108,31 @@ final class DirectDownloadManager: ObservableObject {
                 var original = tasks.first(where: { $0.id == id })?.originalOutputPath ?? ""
                 if original.isEmpty || !FileManager.default.fileExists(atPath: original) {
                     let result: (path: String, title: String)
+                    if let mergedTitle = request.mergedTitle {
+                        result = try await service.downloadAndMergeParts(
+                            url: request.url, outputDir: request.outputDirectory, mergedTitle: mergedTitle,
+                            maxVideoHeight: request.maxVideoHeight,
+                            writeBilibiliDanmaku: request.writeBilibiliDanmaku,
+                            cookieFile: settings.effectiveCookieFilePath, cookiesFromBrowser: settings.effectiveCookieBrowser,
+                            proxy: settings.useProxy ? settings.proxyAddress : nil,
+                            onProgress: { [weak self] value in self?.update(id) { $0.progress = value } },
+                            onPartUpdate: { [weak self] current, total in
+                                self?.update(id) { $0.phaseDescription = "下载分集 \(current)/\(total)" }
+                            },
+                            onOutput: { [weak self] line in self?.appendLog(line) }
+                        )
+                    } else {
                         result = try await service.download(
                             url: request.url, outputDir: request.outputDirectory, format: request.format, bitrate: request.bitrate,
+                            maxVideoHeight: request.maxVideoHeight,
+                            writeBilibiliDanmaku: request.writeBilibiliDanmaku,
                             cookieFile: settings.effectiveCookieFilePath, cookiesFromBrowser: settings.effectiveCookieBrowser,
                             proxy: settings.useProxy ? settings.proxyAddress : nil,
                             onProgress: { [weak self] value in self?.update(id) { $0.progress = value } },
                             onProcessing: { [weak self] in self?.update(id) { $0.status = .converting; $0.phaseDescription = "下载后处理" } },
                             onOutput: { [weak self] line in self?.appendLog(line) }
                         )
+                    }
                     original = result.path
                     update(id) { $0.title = result.title; $0.outputPath = result.path; $0.originalOutputPath = result.path }
                     MusicLibraryStore.shared.addRecord(filePath: result.path, sourceFileName: result.title)

@@ -16,6 +16,7 @@ class MusicPlatformService: ObservableObject {
     @Published var isLoadingPlaylists: Bool = false
     @Published var isLoadingSongs: Bool = false
     @Published var errorMessage: String?
+    @Published var bilibiliAccount = BilibiliAccount()
 
     /// 当前选中的平台
     @Published var selectedPlatform: MusicPlatform = .netease
@@ -35,6 +36,7 @@ class MusicPlatformService: ObservableObject {
         }
         // 尝试从 Keychain 恢复登录状态
         restoreLoginState()
+        restoreBilibiliLoginState()
     }
 
     // MARK: - Cookie 管理
@@ -82,6 +84,13 @@ class MusicPlatformService: ObservableObject {
         return FileManager.default.fileExists(atPath: file.path) ? file.path : nil
     }
 
+    /// B 站扫码登录后保存的 Cookie 文件，供 yt-dlp 读取会员画质。
+    func bilibiliCookieFilePath() -> String? {
+        let dir = FileUtil.applicationSupportDirectory.appendingPathComponent("Cookies", isDirectory: true)
+        let file = dir.appendingPathComponent("Bilibili_cookies.txt")
+        return FileManager.default.fileExists(atPath: file.path) ? file.path : nil
+    }
+
     /// 获取所有已登录平台的合并 Cookie 文件路径
     func mergedCookieFilePath() -> String? {
         let dir = FileUtil.applicationSupportDirectory.appendingPathComponent("Cookies", isDirectory: true)
@@ -96,6 +105,11 @@ class MusicPlatformService: ObservableObject {
                 content += data + "\n"
                 hasContent = true
             }
+        }
+        if let bilibiliPath = bilibiliCookieFilePath(),
+           let bilibiliData = try? String(contentsOfFile: bilibiliPath, encoding: .utf8) {
+            content += bilibiliData + "\n"
+            hasContent = true
         }
 
         guard hasContent else { return nil }
@@ -122,6 +136,103 @@ class MusicPlatformService: ObservableObject {
             playlists = []
             currentSongs = []
         }
+    }
+
+    // MARK: - Bilibili 视频账号
+
+    private static let bilibiliCookieAccountKey = "cookies_Bilibili"
+
+    /// 从 B 站登录 WebView 捕获 Cookies，并验证登录与会话是否有效。
+    func captureBilibiliCookies(from webView: WKWebView) async -> Bool {
+        let cookieStore = webView.configuration.websiteDataStore.httpCookieStore
+        let cookies = await cookieStore.allCookies()
+        let bilibiliCookies = cookies.filter {
+            $0.domain.lowercased().contains("bilibili.com")
+        }
+        let cookieNames = Set(bilibiliCookies.map(\.name))
+        guard cookieNames.contains("SESSDATA"), cookieNames.contains("DedeUserID") else {
+            return false
+        }
+
+        bilibiliAccount.status = .loggingIn
+        guard let account = await validateBilibiliCookies(bilibiliCookies) else {
+            bilibiliAccount.status = .expired
+            return false
+        }
+
+        saveCookiesToKeychain(
+            data: serializeCookies(bilibiliCookies),
+            key: Self.bilibiliCookieAccountKey
+        )
+        saveNetscapeCookieFile(bilibiliCookies, fileName: "Bilibili_cookies.txt")
+        bilibiliAccount = account
+        return true
+    }
+
+    /// 重新验证 Keychain 中的 B 站会话和大会员状态。
+    func refreshBilibiliAccount() async {
+        guard let data = loadCookiesFromKeychain(key: Self.bilibiliCookieAccountKey) else {
+            bilibiliAccount = BilibiliAccount()
+            return
+        }
+        let cookies = deserializeCookies(data)
+        bilibiliAccount.status = .loggingIn
+        guard let account = await validateBilibiliCookies(cookies) else {
+            clearBilibiliLogin()
+            bilibiliAccount.status = .expired
+            return
+        }
+        bilibiliAccount = account
+        saveNetscapeCookieFile(cookies, fileName: "Bilibili_cookies.txt")
+    }
+
+    func logoutBilibili() {
+        clearBilibiliLogin()
+        bilibiliAccount = BilibiliAccount()
+    }
+
+    private func validateBilibiliCookies(_ cookies: [HTTPCookie]) async -> BilibiliAccount? {
+        guard let url = URL(string: "https://api.bilibili.com/x/web-interface/nav") else { return nil }
+        var request = URLRequest(url: url)
+        request.setValue(cookieHeaderString(for: cookies), forHTTPHeaderField: "Cookie")
+        request.setValue("https://www.bilibili.com", forHTTPHeaderField: "Referer")
+        request.setValue("https://www.bilibili.com", forHTTPHeaderField: "Origin")
+        request.setValue(YtDlpService.browserUserAgent, forHTTPHeaderField: "User-Agent")
+
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (json["code"] as? NSNumber)?.intValue == 0,
+              let info = json["data"] as? [String: Any] else { return nil }
+        let isLogin = (info["isLogin"] as? Bool)
+            ?? ((info["isLogin"] as? NSNumber)?.boolValue ?? false)
+        guard isLogin else { return nil }
+
+        return BilibiliAccount(
+            status: .loggedIn,
+            uid: "\((info["mid"] as? NSNumber)?.intValue ?? 0)",
+            nickname: (info["uname"] as? String) ?? "B站用户",
+            avatarURL: (info["face"] as? String) ?? "",
+            isPremium: (info["vipStatus"] as? NSNumber)?.intValue == 1,
+            loginTime: Date()
+        )
+    }
+
+    private func clearBilibiliLogin() {
+        deleteCookiesFromKeychain(key: Self.bilibiliCookieAccountKey)
+        let dir = FileUtil.applicationSupportDirectory.appendingPathComponent("Cookies", isDirectory: true)
+        let file = dir.appendingPathComponent("Bilibili_cookies.txt")
+        let mergedFile = dir.appendingPathComponent("merged_cookies.txt")
+        try? FileManager.default.removeItem(at: file)
+        try? FileManager.default.removeItem(at: mergedFile)
+    }
+
+    private func restoreBilibiliLoginState() {
+        guard let data = loadCookiesFromKeychain(key: Self.bilibiliCookieAccountKey) else { return }
+        let cookies = deserializeCookies(data)
+        let names = Set(cookies.map(\.name))
+        guard names.contains("SESSDATA"), names.contains("DedeUserID") else { return }
+        bilibiliAccount.status = .loggingIn
+        Task { await refreshBilibiliAccount() }
     }
 
     // MARK: - 网易云 API
@@ -428,14 +539,22 @@ class MusicPlatformService: ObservableObject {
     private func cookieHeaderString(for platform: MusicPlatform) -> String {
         guard let data = loadCookiesFromKeychain(for: platform) else { return "" }
         let cookies = deserializeCookies(data)
+        return cookieHeaderString(for: cookies)
+    }
+
+    private func cookieHeaderString(for cookies: [HTTPCookie]) -> String {
         return cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
     }
 
     /// 保存 Netscape 格式 Cookie 文件（yt-dlp 兼容）
     private func saveNetscapeCookieFile(_ cookies: [HTTPCookie], for platform: MusicPlatform) {
+        saveNetscapeCookieFile(cookies, fileName: "\(platform.rawValue)_cookies.txt")
+    }
+
+    private func saveNetscapeCookieFile(_ cookies: [HTTPCookie], fileName: String) {
         let dir = FileUtil.applicationSupportDirectory.appendingPathComponent("Cookies", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let file = dir.appendingPathComponent("\(platform.rawValue)_cookies.txt")
+        let file = dir.appendingPathComponent(fileName)
 
         var content = "# Netscape HTTP Cookie File\n# This file was generated by MusicConverter\n\n"
         for cookie in cookies {
@@ -448,12 +567,16 @@ class MusicPlatformService: ObservableObject {
         }
 
         try? content.write(to: file, atomically: true, encoding: .utf8)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     }
 
     // MARK: - Keychain 操作
 
     private func saveCookiesToKeychain(data: Data, for platform: MusicPlatform) {
-        let key = "cookies_\(platform.rawValue)"
+        saveCookiesToKeychain(data: data, key: "cookies_\(platform.rawValue)")
+    }
+
+    private func saveCookiesToKeychain(data: Data, key: String) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: Self.keychainService,
@@ -470,7 +593,10 @@ class MusicPlatformService: ObservableObject {
     }
 
     private func loadCookiesFromKeychain(for platform: MusicPlatform) -> Data? {
-        let key = "cookies_\(platform.rawValue)"
+        loadCookiesFromKeychain(key: "cookies_\(platform.rawValue)")
+    }
+
+    private func loadCookiesFromKeychain(key: String) -> Data? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: Self.keychainService,
@@ -486,7 +612,10 @@ class MusicPlatformService: ObservableObject {
     }
 
     private func deleteCookiesFromKeychain(for platform: MusicPlatform) {
-        let key = "cookies_\(platform.rawValue)"
+        deleteCookiesFromKeychain(key: "cookies_\(platform.rawValue)")
+    }
+
+    private func deleteCookiesFromKeychain(key: String) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: Self.keychainService,

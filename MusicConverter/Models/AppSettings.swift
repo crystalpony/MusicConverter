@@ -30,6 +30,8 @@ class AppSettings: ObservableObject {
     @AppStorage("cookieFilePath") var cookieFilePath: String = ""
     /// 从浏览器自动读取 Cookie 的来源（空 = 关闭）；值为 yt-dlp --cookies-from-browser 接受的浏览器名
     @AppStorage("cookieBrowser") var cookieBrowser: String = ""
+    /// 浏览器配置名（可选）；例如 Chrome 的 Default / Profile 1
+    @AppStorage("cookieBrowserProfile") var cookieBrowserProfile: String = ""
     @AppStorage("useProxy") var useProxy: Bool = false
     @AppStorage("menuBarEnabled") var menuBarEnabled: Bool = false
     /// 外观模式（跟随系统 / 浅色 / 深色）
@@ -104,6 +106,8 @@ class AppSettings: ObservableObject {
 
     /// 有效的浏览器 Cookie 来源（nil = 关闭）
     var effectiveCookieBrowser: String? {
-        cookieBrowser.isEmpty ? nil : cookieBrowser
+        guard !cookieBrowser.isEmpty else { return nil }
+        let profile = cookieBrowserProfile.trimmingCharacters(in: .whitespacesAndNewlines)
+        return profile.isEmpty ? cookieBrowser : "\(cookieBrowser):\(profile)"
     }
 }

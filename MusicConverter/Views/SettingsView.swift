@@ -50,6 +50,8 @@ struct SettingsView: View {
                     Text("下载时自动使用该浏览器的登录态（可下载 B 站会员/受限视频、解除 412）。推荐 Firefox/Chrome；Safari 受系统保护常读不到，需先在「系统设置 → 隐私与安全性 → 完全磁盘访问」给本 App 授权。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    TextField("浏览器配置（可选，如 Default / Profile 1）", text: $settings.cookieBrowserProfile)
+                        .textFieldStyle(.roundedBorder)
                 }
                 HStack {
                     TextField("Cookie 文件路径（网易云/QQ音乐需要）", text: $settings.cookieFilePath)
@@ -58,6 +60,10 @@ struct SettingsView: View {
                     }
                 }
                 Toggle("优先使用平台登录 Cookie", isOn: $settings.usePlatformCookies)
+            }
+
+            Section("B 站下载账号") {
+                BilibiliLoginEntryView()
             }
 
             Section("音乐平台账号") {

@@ -225,6 +225,222 @@ struct PlatformLoginView: View {
     }
 }
 
+/// B 站登录 WebView：扫码成功后验证会话并保存会员 Cookie。
+struct BilibiliLoginWebView: NSViewRepresentable {
+    let onLoginDetected: () -> Void
+
+    func makeNSView(context: Context) -> WKWebView {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        webView.navigationDelegate = context.coordinator
+        webView.uiDelegate = context.coordinator
+        if let url = URL(string: "https://passport.bilibili.com/login") {
+            webView.load(URLRequest(url: url))
+        }
+        context.coordinator.startCookiePolling(webView: webView)
+        return webView
+    }
+
+    func updateNSView(_ nsView: WKWebView, context: Context) {}
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onLoginDetected: onLoginDetected)
+    }
+
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+        let onLoginDetected: () -> Void
+        private var pollingTimer: Timer?
+        private var loginDetected = false
+
+        init(onLoginDetected: @escaping () -> Void) {
+            self.onLoginDetected = onLoginDetected
+        }
+
+        func startCookiePolling(webView: WKWebView) {
+            pollingTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+                guard let self, !self.loginDetected else {
+                    self?.pollingTimer?.invalidate()
+                    return
+                }
+                Task { @MainActor in
+                    await self.checkLoginCookies(webView: webView)
+                }
+            }
+        }
+
+        @MainActor
+        private func checkLoginCookies(webView: WKWebView) async {
+            guard !loginDetected else { return }
+            let cookies = await webView.configuration.websiteDataStore.httpCookieStore.allCookies()
+            let names = Set(cookies.filter {
+                $0.domain.lowercased().contains("bilibili.com")
+            }.map(\.name))
+            guard names.contains("SESSDATA"), names.contains("DedeUserID") else { return }
+
+            if await MusicPlatformService.shared.captureBilibiliCookies(from: webView) {
+                loginDetected = true
+                pollingTimer?.invalidate()
+                pollingTimer = nil
+                onLoginDetected()
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            Task { @MainActor in
+                await checkLoginCookies(webView: webView)
+            }
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            createWebViewWith configuration: WKWebViewConfiguration,
+            for navigationAction: WKNavigationAction,
+            windowFeatures: WKWindowFeatures
+        ) -> WKWebView? {
+            if navigationAction.targetFrame == nil {
+                webView.load(navigationAction.request)
+            }
+            return nil
+        }
+
+        deinit {
+            pollingTimer?.invalidate()
+        }
+    }
+}
+
+/// B 站扫码登录弹窗。
+struct BilibiliLoginView: View {
+    @ObservedObject private var platformService = MusicPlatformService.shared
+    @Environment(\.dismiss) private var dismiss
+    @State private var isLoginSuccess = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Label("登录哔哩哔哩", systemImage: "play.rectangle.fill")
+                    .font(.headline)
+                Spacer()
+                if isLoginSuccess {
+                    Label("验证成功", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                        .font(.subheadline)
+                } else {
+                    ProgressView()
+                        .scaleEffect(0.7)
+                    Text("请使用手机扫码登录")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding()
+
+            Divider()
+
+            if isLoginSuccess {
+                VStack(spacing: 16) {
+                    Spacer()
+                    Image(systemName: platformService.bilibiliAccount.isPremium ? "crown.fill" : "person.crop.circle.badge.checkmark")
+                        .font(.system(size: 64))
+                        .foregroundStyle(platformService.bilibiliAccount.isPremium ? .yellow : .green)
+                    Text(platformService.bilibiliAccount.nickname)
+                        .font(.title2)
+                        .fontWeight(.bold)
+                    Text(platformService.bilibiliAccount.membershipLabel)
+                        .font(.headline)
+                        .foregroundStyle(platformService.bilibiliAccount.isPremium ? .orange : .secondary)
+                    if platformService.bilibiliAccount.isPremium {
+                        Text("会员画质已启用，可下载当前视频支持的最高清晰度。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("当前是普通账号。登录大会员账号后才能取得会员专属画质。")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                    Spacer()
+                    Button("完成") { dismiss() }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                }
+                .padding(32)
+            } else {
+                BilibiliLoginWebView {
+                    withAnimation {
+                        isLoginSuccess = true
+                    }
+                }
+                .frame(minWidth: 500, minHeight: 520)
+            }
+        }
+        .frame(width: 560, height: 620)
+    }
+}
+
+/// 设置页中的 B 站账号入口。
+struct BilibiliLoginEntryView: View {
+    @ObservedObject private var platformService = MusicPlatformService.shared
+    @State private var showLoginSheet = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "play.rectangle.fill")
+                .frame(width: 24)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("B 站下载账号")
+                Text(statusText)
+                    .font(.caption)
+                    .foregroundStyle(platformService.bilibiliAccount.isPremium ? .orange : .secondary)
+            }
+            Spacer()
+            if platformService.bilibiliAccount.status == .loggingIn {
+                ProgressView()
+                    .controlSize(.small)
+            } else if platformService.bilibiliAccount.isLoggedIn {
+                Label(platformService.bilibiliAccount.membershipLabel, systemImage: platformService.bilibiliAccount.isPremium ? "crown.fill" : "person.fill")
+                    .font(.caption)
+                Button("切换") { showLoginSheet = true }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                Button("退出") { platformService.logoutBilibili() }
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            } else {
+                Button("登录") { showLoginSheet = true }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+        }
+        .padding(.vertical, 4)
+        .sheet(isPresented: $showLoginSheet) {
+            BilibiliLoginView()
+        }
+    }
+
+    private var statusText: String {
+        let account = platformService.bilibiliAccount
+        switch account.status {
+        case .loggedOut:
+            return "未登录；会员画质需要有效大会员账号"
+        case .loggingIn:
+            return "正在验证登录状态…"
+        case .loggedIn:
+            return "\(account.nickname) · \(account.membershipLabel)"
+        case .expired:
+            return "登录已过期，请重新登录"
+        }
+    }
+}
+
 /// 平台登录入口组件（嵌入设置或歌单页面）
 struct PlatformLoginEntryView: View {
     @ObservedObject var platformService = MusicPlatformService.shared

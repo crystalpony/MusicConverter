@@ -15,6 +15,7 @@ final class FixtureDownloadService: YtDlpService {
 
     override func download(
         url: String, outputDir: String, format: DownloadFormat = .audioMP3, bitrate: String = "320k",
+        maxVideoHeight: Int? = nil, writeBilibiliDanmaku: Bool = false,
         cookieFile: String? = nil, cookiesFromBrowser: String? = nil, proxy: String? = nil,
         onProgress: @escaping (Double) -> Void = { _ in }, onProcessing: @escaping () -> Void = {},
         onOutput: @escaping (String) -> Void = { _ in }
@@ -23,7 +24,9 @@ final class FixtureDownloadService: YtDlpService {
         let route = token.hasPrefix("missing-batch") ? "missing-batch" : (slow ? "slow" : "fast")
         return try await super.download(
             url: "\(baseURL)/\(route)/\(token).wav", outputDir: outputDir,
-            format: format, bitrate: bitrate, onProgress: onProgress,
+            format: format, bitrate: bitrate,
+            maxVideoHeight: maxVideoHeight, writeBilibiliDanmaku: writeBilibiliDanmaku,
+            onProgress: onProgress,
             onProcessing: onProcessing, onOutput: onOutput
         )
     }
