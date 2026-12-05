@@ -1,6 +1,7 @@
 import Foundation
 import WebKit
 import Security
+import CryptoKit
 
 /// 统一音乐平台服务：登录、Cookie 管理、歌单/歌曲 API
 @MainActor
@@ -171,7 +172,12 @@ class MusicPlatformService: ObservableObject {
 
     /// 重新验证 Keychain 中的 B 站会话和大会员状态。
     func refreshBilibiliAccount() async {
-        guard let data = loadCookiesFromKeychain(key: Self.bilibiliCookieAccountKey) else {
+        let serviceName = Self.keychainService
+        let accountKey = Self.bilibiliCookieAccountKey
+        let data = await Task.detached(priority: .utility) {
+            Self.loadCookiesFromKeychainData(service: serviceName, key: accountKey)
+        }.value
+        guard let data else {
             bilibiliAccount = BilibiliAccount()
             return
         }
@@ -227,12 +233,137 @@ class MusicPlatformService: ObservableObject {
     }
 
     private func restoreBilibiliLoginState() {
-        guard let data = loadCookiesFromKeychain(key: Self.bilibiliCookieAccountKey) else { return }
-        let cookies = deserializeCookies(data)
-        let names = Set(cookies.map(\.name))
-        guard names.contains("SESSDATA"), names.contains("DedeUserID") else { return }
-        bilibiliAccount.status = .loggingIn
-        Task { await refreshBilibiliAccount() }
+        let serviceName = Self.keychainService
+        let accountKey = Self.bilibiliCookieAccountKey
+        Task { [weak self] in
+            let data = await Task.detached(priority: .utility) {
+                Self.loadCookiesFromKeychainData(service: serviceName, key: accountKey)
+            }.value
+            guard let self, let data else { return }
+            let cookies = self.deserializeCookies(data)
+            let names = Set(cookies.map(\.name))
+            guard names.contains("SESSDATA"), names.contains("DedeUserID") else { return }
+            self.bilibiliAccount.status = .loggingIn
+            await self.refreshBilibiliAccount()
+        }
+    }
+
+    /// 通过 B 站 WBI 搜索番剧和影视。
+    func searchBilibiliAnime(keyword rawKeyword: String) async throws -> [BilibiliSearchResult] {
+        let keyword = rawKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keyword.isEmpty else { return [] }
+        let mixinKey = try await bilibiliWBIKey()
+        let searchTypes = ["media_bangumi", "media_ft"]
+        let wts = Int(Date().timeIntervalSince1970)
+        var results: [BilibiliSearchResult] = []
+        var seen: Set<Int> = []
+
+        for searchType in searchTypes {
+            let params = [
+                ("keyword", keyword),
+                ("page", "1"),
+                ("search_type", searchType),
+                ("wts", "\(wts)"),
+            ]
+            let query = params.sorted { $0.0 < $1.0 }
+                .map { "\($0.0)=\(bilibiliPercentEncoded($0.1))" }
+                .joined(separator: "&")
+            let signature = Insecure.MD5.hash(data: Data((query + mixinKey).utf8))
+                .map { String(format: "%02x", $0) }
+                .joined()
+            guard let url = URL(string:
+                "https://api.bilibili.com/x/web-interface/wbi/search/type?\(query)&w_rid=\(signature)"
+            ), let json = await bilibiliSearchJSON(url: url),
+               (json["code"] as? NSNumber)?.intValue == 0,
+               let data = json["data"] as? [String: Any],
+               let items = data["result"] as? [[String: Any]] else {
+                continue
+            }
+            for item in items {
+                guard let seasonID = (item["season_id"] as? NSNumber)?.intValue,
+                      seen.insert(seasonID).inserted else { continue }
+                let rawTitle = (item["title"] as? String) ?? "未命名番剧"
+                let cover = ((item["cover"] as? String) ?? "")
+                    .replacingOccurrences(of: "http://", with: "https://")
+                let episodes = (item["eps"] as? [[String: Any]]) ?? []
+                results.append(BilibiliSearchResult(
+                    id: seasonID,
+                    title: plainBilibiliText(rawTitle),
+                    coverURL: cover,
+                    typeName: (item["season_type_name"] as? String) ?? "番剧",
+                    episodeCount: episodes.count
+                ))
+            }
+        }
+        guard !results.isEmpty else {
+            throw ServiceError.invalidInput("没有找到相关番剧，请换个名称试试")
+        }
+        return Array(results.prefix(20))
+    }
+
+    private func bilibiliWBIKey() async throws -> String {
+        guard let url = URL(string: "https://api.bilibili.com/x/web-interface/nav") else {
+            throw ServiceError.invalidInput("无效的 B 站接口地址")
+        }
+        var request = URLRequest(url: url)
+        request.setValue(YtDlpService.browserUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("https://www.bilibili.com", forHTTPHeaderField: "Referer")
+        if let data = loadCookiesFromKeychain(key: Self.bilibiliCookieAccountKey) {
+            request.setValue(cookieHeaderString(for: deserializeCookies(data)), forHTTPHeaderField: "Cookie")
+        }
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let navData = json["data"] as? [String: Any],
+              let wbi = navData["wbi_img"] as? [String: Any],
+              let imageURL = wbi["img_url"] as? String,
+              let subURL = wbi["sub_url"] as? String else {
+            throw ServiceError.invalidInput("无法获取 B 站搜索签名")
+        }
+        let imageKey = URL(string: imageURL)?.deletingPathExtension().lastPathComponent ?? ""
+        let subKey = URL(string: subURL)?.deletingPathExtension().lastPathComponent ?? ""
+        let rawKey = imageKey + subKey
+        let mixinTable = [
+            46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35,
+            27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13,
+            37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4,
+            22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52,
+        ]
+        guard rawKey.count >= 64 else {
+            throw ServiceError.invalidInput("B 站搜索签名数据无效")
+        }
+        let characters = Array(rawKey)
+        return String(mixinTable.map { characters[$0] }.prefix(32))
+    }
+
+    private func bilibiliSearchJSON(url: URL) async -> [String: Any]? {
+        var request = URLRequest(url: url)
+        request.setValue(YtDlpService.browserUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("https://www.bilibili.com", forHTTPHeaderField: "Referer")
+        request.setValue("https://www.bilibili.com", forHTTPHeaderField: "Origin")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
+
+    private func bilibiliPercentEncoded(_ value: String) -> String {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+    }
+
+    private func plainBilibiliText(_ value: String) -> String {
+        let range = NSRange(value.startIndex..., in: value)
+        var result = value
+        if let regex = try? NSRegularExpression(pattern: "<[^>]+>") {
+            result = regex.stringByReplacingMatches(in: value, range: range, withTemplate: "")
+        }
+        return result
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
     }
 
     // MARK: - 网易云 API
@@ -492,7 +623,11 @@ class MusicPlatformService: ObservableObject {
 
     private func fetchQQUserInfo() async {
         // QQ 音乐用户信息从 Cookie 中的 uin 获取
-        if let cookies = loadCookiesFromKeychain(for: .qq) {
+        let serviceName = Self.keychainService
+        let cookies = await Task.detached(priority: .utility) {
+            Self.loadCookiesFromKeychainData(service: serviceName, key: "cookies_\(MusicPlatform.qq.rawValue)")
+        }.value
+        if let cookies {
             let cookieArray = deserializeCookies(cookies)
             if let uinCookie = cookieArray.first(where: { $0.name == "uin" }) {
                 accounts[.qq]?.uid = uinCookie.value.replacingOccurrences(of: "o", with: "")
@@ -597,9 +732,13 @@ class MusicPlatformService: ObservableObject {
     }
 
     private func loadCookiesFromKeychain(key: String) -> Data? {
+        Self.loadCookiesFromKeychainData(service: Self.keychainService, key: key)
+    }
+
+    nonisolated private static func loadCookiesFromKeychainData(service: String, key: String) -> Data? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.keychainService,
+            kSecAttrService as String: service,
             kSecAttrAccount as String: key,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
@@ -626,17 +765,26 @@ class MusicPlatformService: ObservableObject {
 
     /// 恢复登录状态
     private func restoreLoginState() {
-        for platform in MusicPlatform.allCases {
-            if let data = loadCookiesFromKeychain(for: platform) {
-                let cookies = deserializeCookies(data)
+        let serviceName = Self.keychainService
+        let platforms = MusicPlatform.allCases
+        Task { [weak self] in
+            let loaded = await Task.detached(priority: .utility) {
+                platforms.compactMap { platform -> (MusicPlatform, Data)? in
+                    guard let data = Self.loadCookiesFromKeychainData(
+                        service: serviceName,
+                        key: "cookies_\(platform.rawValue)"
+                    ) else { return nil }
+                    return (platform, data)
+                }
+            }.value
+            guard let self else { return }
+            for (platform, data) in loaded {
+                let cookies = self.deserializeCookies(data)
                 let cookieNames = Set(cookies.map { $0.name })
                 let hasLogin = platform.loginCookieKeys.allSatisfy { cookieNames.contains($0) }
                 if hasLogin {
-                    accounts[platform]?.status = .loggedIn
-                    // 异步刷新用户信息
-                    Task {
-                        await fetchUserInfo(for: platform)
-                    }
+                    self.accounts[platform]?.status = .loggedIn
+                    await self.fetchUserInfo(for: platform)
                 }
             }
         }

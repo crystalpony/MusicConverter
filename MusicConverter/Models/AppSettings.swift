@@ -36,6 +36,11 @@ class AppSettings: ObservableObject {
     @AppStorage("menuBarEnabled") var menuBarEnabled: Bool = false
     /// 外观模式（跟随系统 / 浅色 / 深色）
     @AppStorage("appearanceMode") var appearanceMode: AppearanceMode = .system
+    /// 弹幕帧率跟随 macOS 低电量模式；关闭后可手动选择 30/60/90/120。
+    @AppStorage("danmakuFollowsLowPower") var danmakuFollowsLowPower: Bool = true
+    @AppStorage("danmakuFPS") var danmakuFPS: Int = 60
+    @AppStorage("danmakuOpacity") var danmakuOpacity: Double = 0.9
+    @AppStorage("danmakuArea") var danmakuArea: Double = 0.75
     @AppStorage("isPro") var isPro: Bool = false
     @AppStorage("bonusConversions") var bonusConversions: Int = 0
 
@@ -57,6 +62,45 @@ class AppSettings: ObservableObject {
     @AppStorage("hasCompletedOnboarding") var hasCompletedOnboarding: Bool = false
 
     static let bitrateOptions = ["128k", "192k", "256k", "320k"]
+    static let danmakuFrameRateOptions = [30, 60, 90, 120]
+
+    @Published private(set) var isLowPowerModeEnabled: Bool
+    private var powerStateObserver: NSObjectProtocol?
+
+    init() {
+        isLowPowerModeEnabled = ProcessInfo.processInfo.isLowPowerModeEnabled
+        powerStateObserver = NotificationCenter.default.addObserver(
+            forName: .NSProcessInfoPowerStateDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.isLowPowerModeEnabled = ProcessInfo.processInfo.isLowPowerModeEnabled
+            }
+        }
+    }
+
+    deinit {
+        if let powerStateObserver {
+            NotificationCenter.default.removeObserver(powerStateObserver)
+        }
+    }
+
+    /// 正常 60 FPS，省电模式 30 FPS；手动值限制在 30...120。
+    var effectiveDanmakuFPS: Int {
+        if danmakuFollowsLowPower {
+            return isLowPowerModeEnabled ? 30 : 60
+        }
+        return min(120, max(30, danmakuFPS))
+    }
+
+    var effectiveDanmakuOpacity: Double {
+        min(1, max(0.15, danmakuOpacity))
+    }
+
+    var effectiveDanmakuArea: Double {
+        min(1, max(0.25, danmakuArea))
+    }
 
     /// 浏览器 Cookie 来源选项：(显示名, yt-dlp 值)；空值表示关闭。推荐 Firefox/Chrome，Safari 受系统限制常失败
     static let cookieBrowserOptions: [(String, String)] = [

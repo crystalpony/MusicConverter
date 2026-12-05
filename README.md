@@ -7,6 +7,8 @@ bash scripts/prepare-release-tools.sh
 xcodebuild -project MusicConverter.xcodeproj -scheme MusicConverter -configuration Release -destination 'generic/platform=macOS' ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build
 ```
 
+2.5.1 新增最多 3 路链接并发下载；B 站番剧、电视剧、纪录片和电影系列可直接搜索名称，多选剧集或系列后加入队列；下载文件按 `音频/`、`视频/`、`剧集/剧名/` 自动整理。影音库改用稳定的原生 `AVPlayerView`，修复点击播放闪退，可从同名 XML 文件渲染滚动弹幕，并支持原生全屏和独立播放器窗口。播放器内可直接调整弹幕帧率、不透明度与覆盖范围；帧率可设 30/60/90/120 FPS，默认正常 60、系统省电模式 30；无弹幕、暂停时自动降低刷新和观察开销。
+
 2.5.0 新增 B 站视频清晰度选择、最高可用画质、多分集完整版拼接和 XML/ASS 弹幕下载。可在“设置 → B 站下载账号”或下载选项中直接扫码登录，App 会验证大会员状态并将 Cookie 保存到本机 Keychain 与受保护的 yt-dlp Cookie 文件，用于解锁会员画质。
 
 2.4.0 新增本地音频生成伴奏、MP3 / M4A / WAV / FLAC 导出和跨页面本地串行队列。转换、解密、伴奏与下载任务支持取消及失败重试；歌单支持暂停后续歌曲并继续。原曲成功后仅重试伴奏，下载计数不重复；重名输出另存。伴奏在本机分离人声，原曲和伴奏分别保存；分离效果取决于音源。伴奏功能需要 Apple 芯片 Mac、macOS 14 或更新版本。首次使用需联网安装约 1 GB 的本机组件，后续复用；Intel Mac 仍可使用原有下载、转换等功能。网易云歌曲在应用代理关闭时直连，避免系统代理导致的歌曲信息 502 错误；完整音源仍取决于平台授权和账号权限。

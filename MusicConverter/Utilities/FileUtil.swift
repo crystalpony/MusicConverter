@@ -26,6 +26,29 @@ enum FileUtil {
         return result
     }
 
+    /// 下载文件按媒体类型整理；连续剧和电影系列再按作品名建立目录。
+    static func organizedDownloadDirectory(
+        baseDirectory: String,
+        format: DownloadFormat,
+        collectionTitle: String? = nil
+    ) -> String {
+        let base = (baseDirectory as NSString).expandingTildeInPath
+        if !format.isVideo {
+            return "\(base)/音频"
+        }
+        if let collectionTitle {
+            let invalid = CharacterSet(charactersIn: "/:\\").union(.controlCharacters)
+            let safeTitle = collectionTitle.unicodeScalars
+                .map { invalid.contains($0) ? "-" : String($0) }
+                .joined()
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !safeTitle.isEmpty {
+                return "\(base)/剧集/\(String(safeTitle.prefix(100)))"
+            }
+        }
+        return "\(base)/视频"
+    }
+
     /// 格式化文件大小
     static func formatSize(_ bytes: Int64) -> String {
         let formatter = ByteCountFormatter()

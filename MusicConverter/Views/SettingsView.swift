@@ -32,6 +32,38 @@ struct SettingsView: View {
                 }
             }
 
+            Section("弹幕播放") {
+                Toggle("跟随系统省电模式", isOn: $settings.danmakuFollowsLowPower)
+                if settings.danmakuFollowsLowPower {
+                    Text("省电模式 30 FPS，正常模式 60 FPS")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Picker("弹幕帧率", selection: $settings.danmakuFPS) {
+                    ForEach(AppSettings.danmakuFrameRateOptions, id: \.self) { fps in
+                        Text("\(fps) FPS").tag(fps)
+                    }
+                }
+                .disabled(settings.danmakuFollowsLowPower)
+                Text("当前有效帧率：\(settings.effectiveDanmakuFPS) FPS")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack {
+                    Text("弹幕不透明度")
+                    Slider(value: $settings.danmakuOpacity, in: 0.15...1, step: 0.05)
+                    Text("\(Int(settings.effectiveDanmakuOpacity * 100))%")
+                        .monospacedDigit()
+                        .frame(width: 40, alignment: .trailing)
+                }
+                HStack {
+                    Text("弹幕覆盖范围")
+                    Slider(value: $settings.danmakuArea, in: 0.25...1, step: 0.05)
+                    Text("\(Int(settings.effectiveDanmakuArea * 100))%")
+                        .monospacedDigit()
+                        .frame(width: 40, alignment: .trailing)
+                }
+            }
+
             Section("网络设置") {
                 Toggle("使用代理", isOn: $settings.useProxy)
                 if settings.useProxy {

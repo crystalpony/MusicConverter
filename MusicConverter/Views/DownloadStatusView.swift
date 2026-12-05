@@ -46,7 +46,7 @@ struct DownloadStatusView: View {
             if batchManager.isDownloading || directManager.isDownloading {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
-                    Text(batchManager.isPaused ? "歌单已暂停" : "任务进行中")
+                    Text(activityText)
                         .font(BauhausFont.body(12))
                         .foregroundStyle(Bauhaus.inkSecondary)
                         .monospacedDigit()
@@ -182,7 +182,6 @@ struct DownloadStatusView: View {
                     Button(task.status == .pending ? "移除" : "取消") { cancel(task) }
                 } else if task.status == .failed || task.status == .cancelled {
                     Button("重试") { retry(task) }
-                        .disabled(isDirect(task) && directManager.isDownloading)
                 }
                 if !task.originalOutputPath.isEmpty {
                     Button("原文件") { reveal(task.originalOutputPath) }
@@ -234,6 +233,14 @@ struct DownloadStatusView: View {
 
     private func isDirect(_ task: DownloadTask) -> Bool {
         directManager.tasks.contains { $0.id == task.id }
+    }
+
+    private var activityText: String {
+        if batchManager.isPaused { return "歌单已暂停" }
+        if directManager.activeCount > 0 {
+            return "链接下载 \(directManager.activeCount)/\(DirectDownloadManager.maxConcurrentDownloads)"
+        }
+        return "任务进行中"
     }
 
     private func cancel(_ task: DownloadTask) {

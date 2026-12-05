@@ -19,7 +19,7 @@ def create_fixtures(root, ffmpeg):
                     0.4 * math.sin(2 * math.pi * 330 * i / 44100)))
         for i in range(44100 * 8)
     )).tobytes()
-    for name, repetitions in [('sample.wav', 1), ('long.wav', 75)]:
+    for name, repetitions in [('sample.wav', 1), ('medium.wav', 10), ('long.wav', 75)]:
         with wave.open(str(root / name), 'wb') as output:
             output.setnchannels(1)
             output.setsampwidth(2)
@@ -64,7 +64,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def respond(self, head=False):
         name = self.path.split('/')[-1].split('?')[0]
-        filename = self.server.root / ('long.wav' if '/slow/' in self.path else 'sample.wav')
+        if '/slow/' in self.path:
+            filename = self.server.root / 'long.wav'
+        elif '/medium/' in self.path:
+            filename = self.server.root / 'medium.wav'
+        else:
+            filename = self.server.root / 'sample.wav'
         if '/missing-batch/' in self.path and not (self.server.root / 'recover-batch').exists():
             self.send_error(404)
             return
@@ -84,6 +89,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     self.wfile.flush()
                     if '/slow/' in self.path:
                         time.sleep(0.025)
+                    elif '/medium/' in self.path:
+                        time.sleep(0.01)
         except (BrokenPipeError, ConnectionResetError):
             pass
 

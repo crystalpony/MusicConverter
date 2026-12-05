@@ -141,3 +141,16 @@ struct BilibiliAccount {
         return isLoggedIn ? "普通账号" : "未登录"
     }
 }
+
+/// B 站番剧搜索结果。
+struct BilibiliSearchResult: Identifiable, Hashable {
+    let id: Int
+    let title: String
+    let coverURL: String
+    let typeName: String
+    let episodeCount: Int
+
+    var url: String {
+        "https://www.bilibili.com/bangumi/play/ss\(id)"
+    }
+}

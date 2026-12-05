@@ -83,6 +83,23 @@ struct VideoQualityOption: Identifiable, Hashable {
     )
 }
 
+/// 番剧选集。
+struct BilibiliEpisodeOption: Identifiable, Hashable {
+    let id: Int
+    let title: String
+    let subtitle: String
+    let url: String
+    let coverURL: String
+    let duration: TimeInterval
+    let isCurrent: Bool
+    let requiresPremium: Bool
+    let collectionTitle: String
+
+    var displayTitle: String {
+        subtitle.isEmpty ? title : "\(title) · \(subtitle)"
+    }
+}
+
 /// yt-dlp 下载服务
 @MainActor
 class YtDlpService: ObservableObject {
@@ -284,6 +301,7 @@ class YtDlpService: ObservableObject {
     struct BilibiliProbe {
         let title: String
         let partCount: Int
+        let episodes: [BilibiliEpisodeOption]
         let qualities: [VideoQualityOption]
         let unavailableQualities: [String]
         let accountHint: String?
@@ -298,6 +316,14 @@ class YtDlpService: ObservableObject {
     ) async -> BilibiliProbe? {
         guard let extracted = PlatformDetector.extractURL(from: rawURL) else { return nil }
         let canonicalURL = PlatformDetector.canonicalBilibiliURL(extracted)
+        let episodeList = await fetchBilibiliEpisodeList(url: canonicalURL)
+        let qualityProbeURL: String
+        if canonicalURL.contains("/bangumi/play/ss"),
+           let firstEpisode = episodeList?.episodes.first {
+            qualityProbeURL = firstEpisode.url
+        } else {
+            qualityProbeURL = canonicalURL
+        }
         let ytdlp = toolManager.toolPath("yt-dlp")
 
         var args: [String] = [
@@ -311,7 +337,7 @@ class YtDlpService: ObservableObject {
         if let cookieFile, !cookieFile.isEmpty { args += ["--cookies", cookieFile] }
         if let cookiesFromBrowser, !cookiesFromBrowser.isEmpty { args += ["--cookies-from-browser", cookiesFromBrowser] }
         if let proxy, !proxy.isEmpty { args += ["--proxy", proxy] }
-        args.append(canonicalURL)
+        args.append(qualityProbeURL)
 
         guard let captured = await Self.captureProcessOutput(launchPath: ytdlp, arguments: args),
               captured.exitCode == 0,
@@ -319,7 +345,7 @@ class YtDlpService: ObservableObject {
             return nil
         }
 
-        let title = (json["title"] as? String) ?? "未命名视频"
+        let title = episodeList?.title ?? (json["title"] as? String) ?? "未命名视频"
         let formats = (json["formats"] as? [[String: Any]]) ?? []
         var bestByHeight: [Int: (label: String, isH264: Bool, bitrate: Double)] = [:]
         for format in formats {
@@ -370,9 +396,59 @@ class YtDlpService: ObservableObject {
         return BilibiliProbe(
             title: title,
             partCount: max(1, pages.count),
+            episodes: episodeList?.episodes ?? [],
             qualities: [.highestAvailable] + available,
             unavailableQualities: unavailable,
             accountHint: accountHint
+        )
+    }
+
+    /// 合并多个搜索结果的选集，用于一次选择多部连续作品或电影系列。
+    func probeBilibiliCollection(
+        urls: [String],
+        cookieFile: String? = nil,
+        cookiesFromBrowser: String? = nil,
+        proxy: String? = nil
+    ) async -> BilibiliProbe? {
+        var probes: [BilibiliProbe] = []
+        for url in urls {
+            if let probe = await probeBilibiliVideo(
+                url: url,
+                cookieFile: cookieFile,
+                cookiesFromBrowser: cookiesFromBrowser,
+                proxy: proxy
+            ) {
+                probes.append(probe)
+            }
+        }
+        guard let first = probes.first else { return nil }
+        var seen: Set<Int> = []
+        var episodes: [BilibiliEpisodeOption] = []
+        for probe in probes {
+            for episode in probe.episodes where seen.insert(episode.id).inserted {
+                episodes.append(BilibiliEpisodeOption(
+                    id: episode.id,
+                    title: "\(probe.title) · \(episode.title)",
+                    subtitle: episode.subtitle,
+                    url: episode.url,
+                    coverURL: episode.coverURL,
+                    duration: episode.duration,
+                    isCurrent: episode.isCurrent,
+                    requiresPremium: episode.requiresPremium,
+                    collectionTitle: probe.title
+                ))
+            }
+        }
+        let title = probes.count <= 3
+            ? probes.map(\.title).joined(separator: " / ")
+            : "\(probes.prefix(2).map(\.title).joined(separator: " / ")) 等 \(probes.count) 部"
+        return BilibiliProbe(
+            title: title,
+            partCount: 1,
+            episodes: episodes,
+            qualities: first.qualities,
+            unavailableQualities: Array(Set(probes.flatMap(\.unavailableQualities))).sorted(),
+            accountHint: probes.compactMap(\.accountHint).first
         )
     }
 
@@ -590,6 +666,66 @@ class YtDlpService: ObservableObject {
             .split(separator: ",")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+    }
+
+    private struct BilibiliEpisodeList {
+        let title: String
+        let episodes: [BilibiliEpisodeOption]
+    }
+
+    private func fetchBilibiliEpisodeList(url rawURL: String) async -> BilibiliEpisodeList? {
+        guard let resolved = try? await resolvedBilibiliURL(rawURL) else { return nil }
+        let selectedEpisodeID: Int?
+        let endpoint: String
+        if let episodeValue = Self.firstMatch(in: resolved, pattern: #"bangumi/play/ep(\d+)"#),
+           let episodeID = Int(episodeValue) {
+            selectedEpisodeID = episodeID
+            endpoint = "https://api.bilibili.com/pgc/view/web/season?ep_id=\(episodeID)"
+        } else if let seasonValue = Self.firstMatch(in: resolved, pattern: #"bangumi/play/ss(\d+)"#),
+                  let seasonID = Int(seasonValue) {
+            selectedEpisodeID = nil
+            endpoint = "https://api.bilibili.com/pgc/view/web/season?season_id=\(seasonID)"
+        } else {
+            return nil
+        }
+
+        guard let json = try? await requestBilibiliJSON(endpoint, referer: resolved),
+              let result = json["result"] as? [String: Any],
+              let rawEpisodes = result["episodes"] as? [[String: Any]] else {
+            return nil
+        }
+        let episodes = rawEpisodes.enumerated().compactMap { index, episode -> BilibiliEpisodeOption? in
+            guard let epID = (episode["ep_id"] as? NSNumber)?.intValue else { return nil }
+            let shortTitle = (episode["title"] as? String) ?? "\(index + 1)"
+            let displayShortTitle = shortTitle.allSatisfy(\.isNumber)
+                ? "第\(shortTitle)话"
+                : shortTitle
+            let longTitle = (episode["long_title"] as? String) ?? ""
+            let badges = (episode["badges"] as? [[String: Any]]) ?? []
+            let requiresPremium = badges.contains {
+                (($0["text"] as? String) ?? "").contains("会员")
+            }
+            let rawCover = (episode["cover"] as? String) ?? ""
+            let coverURL = rawCover.replacingOccurrences(of: "http://", with: "https://")
+            return BilibiliEpisodeOption(
+                id: epID,
+                title: displayShortTitle,
+                subtitle: longTitle,
+                url: "https://www.bilibili.com/bangumi/play/ep\(epID)",
+                coverURL: coverURL,
+                duration: ((episode["duration"] as? NSNumber)?.doubleValue ?? 0) / 1000,
+                isCurrent: selectedEpisodeID == epID,
+                requiresPremium: requiresPremium,
+                collectionTitle: (result["title"] as? String)
+                    ?? (result["season_title"] as? String)
+                    ?? "未命名剧集"
+            )
+        }
+        guard !episodes.isEmpty else { return nil }
+        let seasonTitle = (result["title"] as? String)
+            ?? (result["season_title"] as? String)
+            ?? "未命名番剧"
+        return BilibiliEpisodeList(title: seasonTitle, episodes: episodes)
     }
 
     private func fetchBilibiliPages(url rawURL: String) async throws -> [BilibiliPage] {

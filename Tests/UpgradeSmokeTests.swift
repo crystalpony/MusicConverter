@@ -182,6 +182,34 @@ struct UpgradeSmokeTests {
                    "Cancelled download was completed or counted")
         print("PASS real HTTP download cancellation")
 
+        let concurrentCount = settings.totalDownloadCount
+        direct.start(url: base + "/medium/concurrent-one.wav", platform: "Local fixture", format: .audioMP3, settings: settings)
+        direct.start(url: base + "/medium/concurrent-two.wav", platform: "Local fixture", format: .audioMP3, settings: settings)
+        let concurrentIDs = Set(direct.tasks.suffix(2).map(\.id))
+        try await wait("two direct downloads start together") {
+            let current = direct.tasks.filter { concurrentIDs.contains($0.id) }
+            return current.count == 2
+                && current.allSatisfy { $0.status == .downloading && $0.progress > 0 }
+                && direct.activeCount == 2
+        }
+        try await wait("concurrent direct downloads finish", seconds: 180) { !direct.isDownloading }
+        let concurrentTasks = direct.tasks.filter { concurrentIDs.contains($0.id) }
+        try expect(concurrentTasks.count == 2 && concurrentTasks.allSatisfy { $0.status == .completed },
+                   "Concurrent link downloads did not complete")
+        try expect(concurrentTasks.allSatisfy { $0.outputPath.contains("/音频/") },
+                   "Audio downloads were not organized into the audio directory")
+        try expect(settings.totalDownloadCount == concurrentCount + 2,
+                   "Concurrent link downloads counted incorrectly")
+        print("PASS two link downloads run concurrently")
+        let seriesDirectory = FileUtil.organizedDownloadDirectory(
+            baseDirectory: output,
+            format: .bestVideo,
+            collectionTitle: "异世界舅舅"
+        )
+        try expect(seriesDirectory.hasSuffix("/剧集/异世界舅舅"),
+                   "Series downloads were not organized by title")
+        print("PASS downloads are organized by media type and series")
+
         direct.start(url: base + "/fast/with-instrumental.wav", platform: "Local fixture", format: .audioMP3,
                      createInstrumental: true, settings: settings)
         try await wait("original downloaded before accompaniment") {

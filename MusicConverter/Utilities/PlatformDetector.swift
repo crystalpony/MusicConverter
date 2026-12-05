@@ -77,10 +77,13 @@ enum PlatformDetector {
         return nil
     }
 
-    /// 规范化 B 站视频链接：去掉 ?p=、分享跟踪等查询参数，返回纯 BV 链接
-    /// yt-dlp 对带 p= 参数的链接只识别为单个分集，探测/下载全部分P必须用纯链接
+    /// 规范化 B 站视频/番剧链接：去掉分享跟踪等查询参数。
+    /// 视频链接还需去掉 ?p=，否则 yt-dlp 只识别单个分集。
     static func canonicalBilibiliURL(_ url: String) -> String {
-        guard url.range(of: #"bilibili\.com/video/"#, options: .regularExpression) != nil else { return url }
+        guard url.range(
+            of: #"bilibili\.com/(video|bangumi/play)/"#,
+            options: .regularExpression
+        ) != nil else { return url }
         if let cutIndex = url.firstIndex(where: { $0 == "?" || $0 == "#" }) {
             return String(url[..<cutIndex])
         }

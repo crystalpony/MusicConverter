@@ -330,13 +330,20 @@ class MusicLibraryStore: ObservableObject {
               let enumerator = fm.enumerator(
                 at: URL(fileURLWithPath: directory),
                 includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
-                options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
+                options: [.skipsHiddenFiles]
               ) else { return nil }
         let audioExtensions = ["mp3", "m4a", "wav", "flac", "aac", "aiff", "aif"]
         var files: [ScannedMediaFile] = []
         for case let url as URL in enumerator {
             let ext = url.pathExtension.lowercased()
+            let name = url.lastPathComponent
+            // yt-dlp 合并前的视频/音频分量文件不是最终视频，不能加入影音库。
+            let isIntermediate = name.range(
+                of: #"\.f\d+\."#,
+                options: .regularExpression
+            ) != nil
             guard audioExtensions.contains(ext) || MusicRecord.videoExtensions.contains(ext),
+                  !isIntermediate,
                   let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey]),
                   values.isRegularFile == true else { continue }
             files.append(ScannedMediaFile(path: FileUtil.canonicalPath(url.path),

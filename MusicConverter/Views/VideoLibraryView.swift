@@ -48,6 +48,9 @@ struct VideoLibraryView: View {
             // 进入影音库时自动补回输出目录里尚未入库的视频（只增不删）
             await library.importNewFiles(from: settings.resolvedOutputDirectory)
         }
+        .onChange(of: settings.effectiveDanmakuFPS) { fps in
+            videoPlayer.updateDanmakuFPS(fps)
+        }
         .confirmationDialog(
             "删除「\(pendingDelete?.displayTitle ?? "")」？",
             isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
@@ -221,7 +224,7 @@ struct VideoLibraryView: View {
         .bauhausHardShadow(x: isCurrent ? 5 : 3, y: isCurrent ? 5 : 3)
         .contentShape(Rectangle())
         .onTapGesture {
-            videoPlayer.play(record)
+            videoPlayer.play(record, danmakuFPS: settings.effectiveDanmakuFPS)
         }
     }
 }
@@ -231,15 +234,13 @@ struct VideoLibraryView: View {
 /// 复古包豪斯电视框：外壳 + 旋钮 + 视频区 + 品牌条
 struct RetroTVFrameView: View {
     @ObservedObject var videoPlayer = VideoPlayerService.shared
+    @State private var showDanmakuSettings = false
 
     var body: some View {
         HStack(spacing: 0) {
             // 视频屏幕区
             VStack(spacing: 0) {
-                ZStack {
-                    Rectangle().fill(Color.black)
-                    VideoPlayer(player: videoPlayer.player)
-                }
+                PlayerCanvasView(videoPlayer: videoPlayer)
                 .aspectRatio(16.0 / 9.0, contentMode: .fit)
                 .frame(maxWidth: 420)
                 .padding(10)
@@ -285,6 +286,51 @@ struct RetroTVFrameView: View {
                 .buttonStyle(.plain)
 
                 Button {
+                    videoPlayer.toggleDanmaku()
+                } label: {
+                    Image(systemName: videoPlayer.showsDanmaku ? "text.bubble.fill" : "text.bubble")
+                        .font(.body)
+                        .foregroundStyle(Bauhaus.ink)
+                        .frame(width: 32, height: 32)
+                        .background(Circle().fill(Bauhaus.surface))
+                        .bauhausBorder(width: 2, cornerRadius: 16)
+                }
+                .buttonStyle(.plain)
+                .disabled(!videoPlayer.hasDanmaku)
+                .help(videoPlayer.hasDanmaku ? "显示或隐藏弹幕" : "未找到同名 XML 弹幕文件")
+
+                Button {
+                    showDanmakuSettings.toggle()
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.body)
+                        .foregroundStyle(Bauhaus.ink)
+                        .frame(width: 32, height: 32)
+                        .background(Circle().fill(Bauhaus.surface))
+                        .bauhausBorder(width: 2, cornerRadius: 16)
+                }
+                .buttonStyle(.plain)
+                .help("弹幕设置")
+                .popover(isPresented: $showDanmakuSettings, arrowEdge: .trailing) {
+                    DanmakuSettingsPanel()
+                }
+
+                HStack(spacing: 8) {
+                    controlButton(
+                        icon: "arrow.up.left.and.arrow.down.right",
+                        help: "全屏播放"
+                    ) {
+                        VideoPlayerWindowManager.shared.toggleFullScreen()
+                    }
+                    controlButton(
+                        icon: "rectangle.on.rectangle",
+                        help: "在独立窗口播放"
+                    ) {
+                        VideoPlayerWindowManager.shared.show()
+                    }
+                }
+
+                Button {
                     videoPlayer.stop()
                 } label: {
                     Image(systemName: "stop.fill")
@@ -315,5 +361,346 @@ struct RetroTVFrameView: View {
                     .offset(y: -3)
             )
             .bauhausBorder(width: 2, cornerRadius: 13)
+    }
+
+    private func controlButton(
+        icon: String,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.caption)
+                .foregroundStyle(Bauhaus.ink)
+                .frame(width: 28, height: 28)
+                .background(Circle().fill(Bauhaus.surface))
+                .bauhausBorder(width: 2, cornerRadius: 14)
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+}
+
+/// 播放器内弹幕设置，和设置页共享持久化配置。
+struct DanmakuSettingsPanel: View {
+    @ObservedObject private var player = VideoPlayerService.shared
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("danmakuFollowsLowPower") private var followsLowPower = true
+    @AppStorage("danmakuFPS") private var configuredFPS = 60
+    @AppStorage("danmakuOpacity") private var opacity = 0.9
+    @AppStorage("danmakuArea") private var area = 0.75
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("弹幕设置")
+                .font(.headline)
+
+            Toggle("跟随系统省电模式", isOn: $followsLowPower)
+            if followsLowPower {
+                Text("正常 60 FPS，省电模式 30 FPS")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Picker("弹幕帧率", selection: $configuredFPS) {
+                ForEach(AppSettings.danmakuFrameRateOptions, id: \.self) { fps in
+                    Text("\(fps) FPS").tag(fps)
+                }
+            }
+            .disabled(followsLowPower)
+
+            HStack {
+                Text("不透明度")
+                Slider(value: $opacity, in: 0.15...1, step: 0.05)
+                Text("\(Int(opacity * 100))%")
+                    .monospacedDigit()
+                    .frame(width: 40, alignment: .trailing)
+            }
+
+            HStack {
+                Text("覆盖范围")
+                Slider(value: $area, in: 0.25...1, step: 0.05)
+                Text("\(Int(area * 100))%")
+                    .monospacedDigit()
+                    .frame(width: 40, alignment: .trailing)
+            }
+
+            HStack {
+                Button("恢复默认") {
+                    followsLowPower = true
+                    configuredFPS = 60
+                    opacity = 0.9
+                    area = 0.75
+                    applyToPlayer()
+                }
+                Spacer()
+                Button("完成") { dismiss() }
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(18)
+        .frame(width: 330)
+        .onAppear { applyToPlayer() }
+        .onChange(of: followsLowPower) { _ in applyToPlayer() }
+        .onChange(of: configuredFPS) { _ in applyToPlayer() }
+        .onChange(of: opacity) { _ in applyToPlayer() }
+        .onChange(of: area) { _ in applyToPlayer() }
+    }
+
+    private func applyToPlayer() {
+        let fps: Int
+        if followsLowPower {
+            fps = ProcessInfo.processInfo.isLowPowerModeEnabled ? 30 : 60
+        } else {
+            fps = min(120, max(30, configuredFPS))
+        }
+        player.updateDanmakuFPS(fps)
+        player.updateDanmakuStyle(
+            opacity: min(1, max(0.15, opacity)),
+            area: min(1, max(0.25, area))
+        )
+    }
+}
+
+/// 播放器画面：原生 AVPlayerView + 可选 Canvas 弹幕层。
+struct PlayerCanvasView: View {
+    @ObservedObject var videoPlayer: VideoPlayerService
+
+    var body: some View {
+        ZStack {
+            Color.black
+            StableAVPlayerView(player: videoPlayer.player)
+            if videoPlayer.showsDanmaku && videoPlayer.hasDanmaku {
+                DanmakuOverlay(
+                    comments: videoPlayer.danmakuComments,
+                    currentTime: videoPlayer.currentTime,
+                    anchorDate: videoPlayer.playbackAnchorDate,
+                    isPlaying: videoPlayer.isPlaying,
+                    fps: videoPlayer.danmakuFPS,
+                    opacity: videoPlayer.danmakuOpacity,
+                    area: videoPlayer.danmakuArea
+                )
+                .allowsHitTesting(false)
+            }
+            if let error = videoPlayer.errorMessage {
+                VStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Bauhaus.yellow)
+                    Text(error)
+                        .font(BauhausFont.body(12))
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                }
+            }
+        }
+    }
+}
+
+/// 独立播放器窗口。共享同一 AVPlayer，不复制解码器或视频数据。
+@MainActor
+final class VideoPlayerWindowManager: NSObject, NSWindowDelegate {
+    static let shared = VideoPlayerWindowManager()
+
+    private var window: NSWindow?
+
+    private override init() {
+        super.init()
+    }
+
+    func show() {
+        if let window {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 960, height: 600),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Tunely 播放器"
+        window.isReleasedWhenClosed = false
+        window.collectionBehavior.insert(.fullScreenPrimary)
+        window.delegate = self
+        window.contentView = NSHostingView(rootView: DetachedVideoPlayerView())
+        window.center()
+        self.window = window
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func toggleFullScreen() {
+        guard VideoPlayerService.shared.currentRecordID != nil else { return }
+        let target = window ?? mainWindow
+        guard let target else { return }
+        target.collectionBehavior.insert(.fullScreenPrimary)
+        target.toggleFullScreen(nil)
+    }
+
+    func close() {
+        window?.close()
+        window = nil
+    }
+
+    nonisolated func windowWillClose(_ notification: Notification) {
+        Task { @MainActor in
+            self.window = nil
+        }
+    }
+
+    private var mainWindow: NSWindow? {
+        if let key = NSApp.keyWindow, key !== window { return key }
+        return NSApp.windows.first {
+            $0 !== window && $0.isVisible && !($0 is NSPanel)
+        }
+    }
+}
+
+/// 独立窗口内容：尽量保持轻量，只保留播放和弹幕控制。
+struct DetachedVideoPlayerView: View {
+    @ObservedObject private var videoPlayer = VideoPlayerService.shared
+    @State private var showDanmakuSettings = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PlayerCanvasView(videoPlayer: videoPlayer)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            HStack(spacing: 18) {
+                Button {
+                    videoPlayer.togglePlayPause()
+                } label: {
+                    Image(systemName: videoPlayer.isPlaying ? "pause.fill" : "play.fill")
+                }
+                .help(videoPlayer.isPlaying ? "暂停" : "播放")
+
+                Button {
+                    videoPlayer.toggleDanmaku()
+                } label: {
+                    Image(systemName: videoPlayer.showsDanmaku ? "text.bubble.fill" : "text.bubble")
+                }
+                .disabled(!videoPlayer.hasDanmaku)
+                .help(videoPlayer.hasDanmaku ? "显示或隐藏弹幕" : "未找到同名 XML 弹幕文件")
+
+                Button {
+                    showDanmakuSettings.toggle()
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                }
+                .help("弹幕设置")
+                .popover(isPresented: $showDanmakuSettings) {
+                    DanmakuSettingsPanel()
+                }
+
+                Spacer()
+
+                Text(videoPlayer.currentRecord?.displayTitle ?? "")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+
+                Button {
+                    VideoPlayerWindowManager.shared.toggleFullScreen()
+                } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                }
+                .help("全屏播放")
+
+                Button("关闭窗口") {
+                    VideoPlayerWindowManager.shared.close()
+                }
+            }
+            .buttonStyle(.borderless)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(Color(nsColor: .windowBackgroundColor))
+        }
+        .frame(minWidth: 640, minHeight: 400)
+        .background(Color.black)
+    }
+}
+
+/// 原生 AVPlayerView 包装。替代会触发 SwiftUI/AVKit 元数据崩溃的 `VideoPlayer`。
+struct StableAVPlayerView: NSViewRepresentable {
+    let player: AVPlayer
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.controlsStyle = .floating
+        view.videoGravity = .resizeAspect
+        view.player = player
+        return view
+    }
+
+    func updateNSView(_ nsView: AVPlayerView, context: Context) {
+        if nsView.player !== player {
+            nsView.player = player
+        }
+    }
+}
+
+/// Canvas 弹幕层：按播放时间计算位置，不创建大量 SwiftUI 文本视图。
+struct DanmakuOverlay: View {
+    let comments: [DanmakuComment]
+    let currentTime: TimeInterval
+    let anchorDate: Date
+    let isPlaying: Bool
+    let fps: Int
+    let opacity: Double
+    let area: Double
+
+    var body: some View {
+        TimelineView(
+            .animation(
+                minimumInterval: 1 / Double(min(120, max(30, fps))),
+                paused: !isPlaying
+            )
+        ) { timeline in
+            let playhead = currentTime
+                + (isPlaying ? max(0, timeline.date.timeIntervalSince(anchorDate)) : 0)
+            Canvas(opaque: false, rendersAsynchronously: true) { context, size in
+                context.addFilter(.shadow(color: .black.opacity(0.9), radius: 1.2, x: 1, y: 1))
+                let coverageHeight = max(60, size.height * CGFloat(min(1, max(0.25, area))))
+                let laneCount = max(2, Int(10 * min(1, max(0.25, area))))
+                let laneGap = coverageHeight / CGFloat(laneCount)
+                let active = comments.lazy.filter { comment in
+                    let lifetime = comment.mode >= 4 ? 4.0 : 8.0
+                    return playhead >= comment.progress && playhead <= comment.progress + lifetime
+                }.prefix(160)
+
+                for comment in active {
+                    let baseSize = min(28, max(16, comment.fontSize * 0.72))
+                    let color = danmakuColor(comment.color).opacity(min(1, max(0.15, opacity)))
+                    let message = Text(comment.text)
+                        .font(.system(size: baseSize, weight: .semibold))
+                        .foregroundColor(color)
+                    let lane = abs(comment.id) % laneCount
+                    let y = 16 + CGFloat(lane) * laneGap
+
+                    if comment.mode == 4 || comment.mode == 5 {
+                        let topY: CGFloat = comment.mode == 5 ? y : max(y, coverageHeight - y)
+                        context.draw(message, at: CGPoint(x: size.width / 2, y: topY), anchor: .center)
+                    } else {
+                        let elapsed = playhead - comment.progress
+                        let progress = max(0, min(1, elapsed / 8.0))
+                        let estimatedWidth = min(560, max(90, CGFloat(comment.text.count) * baseSize * 0.92))
+                        let x = size.width - CGFloat(progress) * (size.width + estimatedWidth)
+                        context.draw(message, at: CGPoint(x: x, y: y), anchor: .leading)
+                    }
+                }
+            }
+        }
+    }
+
+    private func danmakuColor(_ value: UInt32) -> Color {
+        Color(
+            .sRGB,
+            red: Double((value >> 16) & 0xFF) / 255,
+            green: Double((value >> 8) & 0xFF) / 255,
+            blue: Double(value & 0xFF) / 255,
+            opacity: 1
+        )
     }
 }
