@@ -6,7 +6,8 @@
 - 修改文件：`Services/YtDlpService.swift`、`Services/DirectDownloadManager.swift`、`Services/MusicPlatformService.swift`、`Models/AppSettings.swift`、`Models/MusicPlatformAccount.swift`、`Utilities/PlatformDetector.swift`、`Views/DownloadView.swift`、`Views/PlatformLoginView.swift`、`Views/SettingsView.swift`、`Views/TutorialView.swift`、`Tests/UpgradeSmokeTests.swift`、项目 README 与本文件。
 - 修改原因：B 站会员视频缺少清晰度选择，旧排序可能主动降档；弹幕没有落到下载目录；会员画质依赖手动配置浏览器 Cookie，登录态失败时缺少明确诊断。
 - 改动：B 站视频先探测实际可用清晰度，默认最高可用，也可选择 1080P/720P/480P/360P；分辨率优先，同分辨率再优先 H.264 与更高码率。支持多分集全部下载拼接或仅当前分集，分片重试提高至 20 次。可下载同名 XML 与 ASS 弹幕。新增 App 内 B 站扫码登录，通过 `nav` 接口验证大会员状态，Cookie 写入 Keychain 和权限 600 的 yt-dlp Cookie 文件；登录后自动重新探测画质。保留浏览器 Cookie 与浏览器配置名支持。
-- 验证：双架构 Release 构建通过，App 版本 2.5.0（构建号 5），包含 arm64 / x86_64；内置工具无 Homebrew 动态依赖；19 项集成回归全部通过；B 站扫码登录页已实际加载，公开视频 360P 完整下载并生成 1,400 条弹幕，最高画质 1080P 和 720P 限制参数模拟通过。DMG 与 CI 发布结果将在上传后补充。
+- 验证：双架构 Release 构建通过，App 版本 2.5.0（构建号 5），包含 arm64 / x86_64；内置工具无 Homebrew 动态依赖；19 项集成回归全部通过；B 站扫码登录页已实际加载，公开视频 360P 完整下载并生成 1,400 条弹幕，最高画质 1080P 和 720P 限制参数模拟通过。
+- 发布结果：提交 `4750f164f5c0a661a12522ef45b54846b2425635` 与 `v2.5.0` 标签已推送；GitHub Actions `47473714441` 成功。公开 Release 为 <https://github.com/crystalpony/MusicConverter/releases/tag/v2.5.0>，latest 指向 v2.5.0；资产包含 `Tunely-v2.5.0.dmg` 与 `SHA256.txt`，DMG SHA256 为 `30376358b3747e5c24e0ec13c14ca5f6c52b663e3b347b70e57722df4cb7448c`。本机 `/Applications/Tunely.app` 已更新为 2.5.0（5），旧版备份为 `/Applications/Tunely-2.4.0-backup-20261205-113601.app`。
 - 未验证：未使用大会员账号完成扫码，会员专属 1080P 高码率/4K/8K 实际下载、真实会员完整视频、独立 Intel Mac、macOS 13 实机和多分集真实拼接尚未验证；Tunely 内置播放器不渲染外置 ASS。
 - 对现有功能的影响：保留音乐下载、歌单、本地转换、NCM、伴奏、Pro 授权和设置；B 站视频增加一次画质探测，其他平台流程不变。
 
